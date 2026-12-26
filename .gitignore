@@ -1,0 +1,27 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+# Garante que builds de subpastas (ex: app/build) sejam ignorados
+build/
+.kotlin/
+
+# Arquivos gerados na compilação e assinatura
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Windows (caso abra o projeto em outro PC)
+Thumbs.db
