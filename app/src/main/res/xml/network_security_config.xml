@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Permite HTTP caso o usuário escolha explicitamente http:// em teste local.
+         Por padrão, o app usa HTTPS (Let's Encrypt / Tailscale já é confiável no Android 9+). -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
