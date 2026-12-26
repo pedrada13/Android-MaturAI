@@ -34,7 +34,8 @@ object ServerVerifier {
                 if (res.isSuccessful) {
                     val body = res.body?.string().orEmpty()
                     if (body.contains("maturai", ignoreCase = true) || body.contains("cameras_online")) {
-                        return@withContext Result.success(VerifyResult(cleanUrl, "kotlin"))
+                        val kind = if (body.contains("\"python\"", ignoreCase = true)) "python" else "kotlin"
+                        return@withContext Result.success(VerifyResult(cleanUrl, kind))
                     }
                 }
             }
