@@ -1,17 +1,21 @@
 package com.maturai.app.util
 
+import android.annotation.SuppressLint
 import android.util.Base64
+import okhttp3.OkHttpClient
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
@@ -98,5 +102,26 @@ object TlsHelper {
         }
 
         return LoadedTls(serverCtx, loopbackCtx, trustManager)
+    }
+
+    /**
+     * Cliente OkHttp que aceita qualquer certificado HTTPS (ex.: IP 100.x.x.x,
+     * outro MagicDNS, certificado autoassinado ou expirado).
+     * Usado apenas quando o usuário confirma continuar após o aviso de TLS.
+     */
+    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
+    fun buildInsecureOkHttpClient(builder: OkHttpClient.Builder): OkHttpClient {
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val sslCtx = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
+        }
+        return builder
+            .sslSocketFactory(sslCtx.socketFactory, trustAll)
+            .hostnameVerifier { _, _ -> true }
+            .build()
     }
 }

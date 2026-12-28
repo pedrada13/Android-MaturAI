@@ -1,7 +1,7 @@
 <resources>
-    <style name="Theme.MaturAI" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#07110B</item>
-        <item name="android:statusBarColor">#07110B</item>
-        <item name="android:navigationBarColor">#07110B</item>
+    <style name="Theme.MaturAI" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F8F7F2</item>
+        <item name="android:statusBarColor">#F8F7F2</item>
+        <item name="android:navigationBarColor">#F8F7F2</item>
     </style>
 </resources>

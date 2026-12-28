@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ fun TailscaleGuideDialog(
         Surface(
             color = MaturCard,
             shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, MaturBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -86,7 +88,7 @@ fun TailscaleGuideDialog(
 
                 Button(
                     onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturOnPrimary),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Fechar", fontWeight = FontWeight.Bold)

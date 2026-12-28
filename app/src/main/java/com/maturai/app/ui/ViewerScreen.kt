@@ -58,6 +58,7 @@ import com.maturai.app.hub.Detection
 import com.maturai.app.hub.HubStateHolder
 import com.maturai.app.util.AppMetrics
 import com.maturai.app.util.AppMetricsMonitor
+import com.maturai.app.util.TlsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -85,6 +86,7 @@ fun ViewerScreen(
     serverUrl: String,
     isHubMode: Boolean,
     initialConfig: AppConfig,
+    allowInsecureTls: Boolean = false,
     onSaveConfig: (AppConfig) -> Unit,
     onStopHubAndExit: () -> Unit,
     onBack: () -> Unit
@@ -114,12 +116,15 @@ fun ViewerScreen(
     var metrics by remember { mutableStateOf(AppMetrics()) }
 
     val monitor = remember { AppMetricsMonitor(ctx) }
-    val httpClient = remember(isHubMode, hubState.running) {
+    val httpClient = remember(isHubMode, hubState.running, allowInsecureTls) {
         if (isHubMode) HubStateHolder.loopbackOkHttpClient()
-        else OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.SECONDS)
-            .build()
+        else {
+            val builder = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.SECONDS)
+            if (allowInsecureTls) TlsHelper.buildInsecureOkHttpClient(builder)
+            else builder.build()
+        }
     }
 
     fun addDebug(event: String) {
@@ -435,7 +440,7 @@ fun ViewerScreen(
             } else {
                 Text(
                     "Nenhuma câmera online ainda.",
-                    color = MaturMuted,
+                    color = Color(0xFFB8C7C0),
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
@@ -451,11 +456,11 @@ fun ViewerScreen(
                 val oy = (size.height - srcH * scale) / 2f
 
                 val bgPaint = Paint().apply {
-                    color = android.graphics.Color.parseColor("#70E000")
+                    color = android.graphics.Color.parseColor("#4F8F77")
                     style = Paint.Style.FILL
                 }
                 val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.parseColor("#07110B")
+                    color = android.graphics.Color.WHITE
                     textSize = 30f
                     typeface = Typeface.DEFAULT_BOLD
                 }
@@ -482,7 +487,7 @@ fun ViewerScreen(
             // Menu Qualidade
             if (showQuality) {
                 Surface(
-                    color = Color(0xF207100B),
+                    color = Color(0xF5F8F7F2),
                     shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(1.dp, MaturBorder),
                     modifier = Modifier
@@ -495,8 +500,9 @@ fun ViewerScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             VIEWER_FPS_LIST.forEach { f ->
                                 Surface(
-                                    color = if (fps == f) MaturGreen else MaturBg,
+                                    color = if (fps == f) MaturGreen else MaturCard,
                                     shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, if (fps == f) MaturGreen else MaturBorder),
                                     modifier = Modifier.clickable {
                                         fps = f
                                         cfg = cfg.copy(viewerFps = f)
@@ -505,7 +511,7 @@ fun ViewerScreen(
                                 ) {
                                     Text(
                                         "$f",
-                                        color = if (fps == f) MaturBg else MaturText,
+                                        color = if (fps == f) MaturOnPrimary else MaturText,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
@@ -536,9 +542,9 @@ fun ViewerScreen(
             // DebugBox (equivalente ao <pre id="debugBox"> do viewer.html)
             if (debugEnabled) {
                 Surface(
-                    color = Color(0xDD000000),
+                    color = Color(0xDD1A221E),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Color(0x8870E000)),
+                    border = BorderStroke(1.dp, MaturGreen),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(10.dp)
@@ -547,7 +553,7 @@ fun ViewerScreen(
                 ) {
                     Text(
                         debugLines.joinToString("\n").ifBlank { "debug ativo..." },
-                        color = Color(0xFFBAFF84),
+                        color = MaturCard,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
                         modifier = Modifier

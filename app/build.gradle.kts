@@ -1,7 +1,6 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
@@ -13,7 +12,7 @@ android {
         minSdk = 28     // Android 9 Pie
         targetSdk = 35  // Compatível com bloqueio do Android atual
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

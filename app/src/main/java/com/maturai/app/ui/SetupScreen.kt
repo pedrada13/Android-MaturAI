@@ -62,8 +62,8 @@ fun SetupScreen(
     onRequestBatteryExemption: () -> Unit,
     onRequestNotificationsIfNeeded: () -> Unit,
     onSaveConfig: (AppConfig) -> Unit,
-    onOpenCamera: (String) -> Unit,
-    onOpenViewer: (String) -> Unit,
+    onOpenCamera: (String, Boolean) -> Unit,
+    onOpenViewer: (String, Boolean) -> Unit,
     onStartHub: (AppConfig) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -82,6 +82,8 @@ fun SetupScreen(
     var verifyError by remember { mutableStateOf("") }
     var verifiedUrl by remember { mutableStateOf<String?>(null) }
     var verifiedKind by remember { mutableStateOf("") }
+    var verifiedInsecure by remember { mutableStateOf(false) }
+    var verifiedTlsWarning by remember { mutableStateOf<String?>(null) }
     var showRoleDialog by remember { mutableStateOf(false) }
     var showTailscaleGuide by remember { mutableStateOf(false) }
     var hubError by remember { mutableStateOf("") }
@@ -149,11 +151,11 @@ fun SetupScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Column {
-            Text("MaturAI", fontSize = 26.sp, fontWeight = FontWeight.Black, color = MaturGreen)
+            Text("MaturAI", fontSize = 26.sp, fontWeight = FontWeight.Black, color = MaturText)
             Text(
                 "APK nativo (Android 9+): escolha se este celular será Câmera, Viewer ou Hub com YOLOv8n.",
                 fontSize = 13.sp,
-                color = MaturMuted
+                color = MaturText
             )
         }
 
@@ -234,6 +236,8 @@ fun SetupScreen(
                         res.onSuccess { ok ->
                             verifiedUrl = ok.url
                             verifiedKind = ok.serverKind
+                            verifiedInsecure = ok.allowInsecureTls
+                            verifiedTlsWarning = ok.tlsWarning
                             showRoleDialog = true
                         }.onFailure { err ->
                             verifyError = err.message ?: "Servidor inacessível."
@@ -241,11 +245,11 @@ fun SetupScreen(
                     }
                 },
                 enabled = !verifying,
-                colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturBg),
+                colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturOnPrimary),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (verifying) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, color = MaturBg, modifier = Modifier.height(18.dp))
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = MaturOnPrimary, modifier = Modifier.height(18.dp))
                 } else {
                     Text("Verificar servidor e conectar", fontWeight = FontWeight.Bold)
                 }
@@ -262,6 +266,7 @@ fun SetupScreen(
 
             OutlinedButton(
                 onClick = { showTailscaleGuide = true },
+                border = BorderStroke(1.dp, MaturGreen),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Guia: Tailscale + Certificado HTTPS MagicDNS", color = MaturGreen)
@@ -485,7 +490,7 @@ fun SetupScreen(
                     onSaveConfig(updated)
                     onStartHub(updated)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturBg),
+                colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturOnPrimary),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Iniciar Hub neste aparelho", fontWeight = FontWeight.Bold)
@@ -502,24 +507,53 @@ fun SetupScreen(
 
     if (showRoleDialog && verifiedUrl != null) {
         val target = verifiedUrl!!
+        val tlsWarn = verifiedTlsWarning
+        val insecure = verifiedInsecure
         AlertDialog(
             onDismissRequest = { showRoleDialog = false },
             containerColor = MaturCard,
-            title = { Text("Servidor acessível!", color = MaturGreen, fontWeight = FontWeight.Bold) },
-            text = {
+            title = {
                 Text(
-                    "Conectado em:\n$target\n(${if (verifiedKind == "python") "hub.py Python" else "Hub Kotlin"})\n\nComo deseja usar ESTE aparelho?",
-                    color = MaturText,
-                    fontSize = 14.sp
+                    if (tlsWarn == null) "Servidor acessível!" else "Servidor acessível (aviso TLS)",
+                    color = if (tlsWarn == null) MaturGreen else MaturWarn,
+                    fontWeight = FontWeight.Bold
                 )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Conectado em:\n$target\n(${if (verifiedKind == "python") "hub.py Python" else "Hub Kotlin"})",
+                        color = MaturText,
+                        fontSize = 14.sp
+                    )
+                    if (tlsWarn != null) {
+                        Surface(
+                            color = androidx.compose.ui.graphics.Color(0x26FFC107),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0x80D4A017))
+                        ) {
+                            Text(
+                                "⚠ $tlsWarn\n\nVocê pode continuar mesmo assim — a câmera e o viewer funcionarão normalmente sobre HTTPS.",
+                                color = androidx.compose.ui.graphics.Color(0xFF5D4000),
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "Como deseja usar ESTE aparelho?",
+                        color = MaturText,
+                        fontSize = 14.sp
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showRoleDialog = false
-                        onOpenViewer(target)
+                        onOpenViewer(target, insecure)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturBg)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturOnPrimary)
                 ) { Text("Viewer") }
             },
             dismissButton = {
@@ -528,7 +562,7 @@ fun SetupScreen(
                     OutlinedButton(onClick = {
                         showRoleDialog = false
                         onRequestCameraPermission()
-                        onOpenCamera(target)
+                        onOpenCamera(target, insecure)
                     }) { Text("Câmera", color = MaturGreen) }
                 }
             }

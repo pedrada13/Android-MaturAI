@@ -2,6 +2,7 @@ package com.maturai.app.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
@@ -55,14 +56,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.maturai.app.data.AppConfig
+import com.maturai.app.util.TlsHelper
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -109,11 +118,14 @@ fun CameraScreen(
     serverUrl: String,
     initialConfig: AppConfig,
     hasCameraPermission: Boolean,
+    allowInsecureTls: Boolean = false,
     onRequestCameraPermission: () -> Unit,
     onSaveConfig: (AppConfig) -> Unit,
     onBack: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val view = LocalView.current
+    val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var cfg by remember { mutableStateOf(initialConfig) }
@@ -142,12 +154,13 @@ fun CameraScreen(
         )
     }
 
-    val httpClient = remember {
-        OkHttpClient.Builder()
+    val httpClient = remember(allowInsecureTls) {
+        val builder = OkHttpClient.Builder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        if (allowInsecureTls) TlsHelper.buildInsecureOkHttpClient(builder)
+        else builder.build()
     }
     val uploadExecutor = remember { Executors.newSingleThreadExecutor() }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -168,6 +181,24 @@ fun CameraScreen(
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             uploadExecutor.shutdownNow()
             analysisExecutor.shutdownNow()
+        }
+    }
+
+    // Tela cheia / oculta barras do sistema enquanto estiver escurecida
+    DisposableEffect(dimmed, view) {
+        val window = (ctx as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (dimmed) {
+            controller?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (dimmed) {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
@@ -332,10 +363,22 @@ fun CameraScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = onBack) { Text("Voltar", color = MaturText, fontSize = 12.sp) }
-                Text("MaturAI", fontWeight = FontWeight.Black, color = MaturText, fontSize = 16.sp)
+                OutlinedButton(
+                    onClick = onBack,
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xE8F8F7F2), contentColor = MaturText),
+                    border = BorderStroke(1.dp, MaturBorder)
+                ) { Text("Voltar", color = MaturText, fontSize = 12.sp) }
+                Surface(color = Color(0xD9F8F7F2), shape = RoundedCornerShape(10.dp)) {
+                    Text(
+                        "MaturAI",
+                        fontWeight = FontWeight.Black,
+                        color = MaturText,
+                        fontSize = 16.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
-            Surface(color = Color(0xDD09130D), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaturBorder)) {
+            Surface(color = Color(0xE8DFF3EA), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaturBorder)) {
                 Text(
                     stateText,
                     color = if (stateText.startsWith("conectada")) MaturGreen else MaturText,
@@ -355,15 +398,38 @@ fun CameraScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (statsText.isNotBlank()) {
-                Text(statsText, color = MaturMuted, fontSize = 11.sp)
+                Surface(color = Color(0xD9F8F7F2), shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        statsText,
+                        color = MaturText,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    OutlinedButton(onClick = { showDeviceMenu = true }) {
+            val buttonModifier: (Modifier) -> Modifier = { base ->
+                if (isPortrait) base.fillMaxWidth() else base
+            }
+            val camBtnColors = ButtonDefaults.outlinedButtonColors(
+                containerColor = Color(0xE8F8F7F2),
+                contentColor = MaturText
+            )
+            val camBtnBorder = BorderStroke(1.dp, MaturBorder)
+            val deviceButton: @Composable (Modifier) -> Unit = { slotModifier ->
+                Box(modifier = slotModifier) {
+                    OutlinedButton(
+                        onClick = { showDeviceMenu = true },
+                        colors = camBtnColors,
+                        border = camBtnBorder,
+                        modifier = buttonModifier(Modifier)
+                    ) {
                         Text(
                             devices.firstOrNull { it.id == selectedDeviceId }?.label ?: "Lente",
                             color = MaturText,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     DropdownMenu(expanded = showDeviceMenu, onDismissRequest = { showDeviceMenu = false }) {
@@ -378,17 +444,101 @@ fun CameraScreen(
                         }
                     }
                 }
-                OutlinedButton(onClick = {
-                    if (devices.isNotEmpty()) {
-                        val idx = devices.indexOfFirst { it.id == selectedDeviceId }
-                        selectedDeviceId = devices[(idx + 1) % devices.size].id
-                    }
-                }) { Text("Trocar", color = MaturText, fontSize = 12.sp) }
-                OutlinedButton(onClick = { showMenu = !showMenu }) {
-                    Text("Qualidade", color = if (showMenu) MaturGreen else MaturText, fontSize = 12.sp)
+            }
+            val switchButton: @Composable (Modifier) -> Unit = { slotModifier ->
+                OutlinedButton(
+                    onClick = {
+                        if (devices.isNotEmpty()) {
+                            val idx = devices.indexOfFirst { it.id == selectedDeviceId }
+                            selectedDeviceId = devices[(idx + 1) % devices.size].id
+                        }
+                    },
+                    colors = camBtnColors,
+                    border = camBtnBorder,
+                    modifier = slotModifier
+                ) {
+                    Text(
+                        "Trocar",
+                        color = MaturText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                OutlinedButton(onClick = { dimmed = true }) {
-                    Text("Escurecer", color = MaturText, fontSize = 12.sp)
+            }
+            val qualityButton: @Composable (Modifier) -> Unit = { slotModifier ->
+                OutlinedButton(
+                    onClick = { showMenu = !showMenu },
+                    colors = if (showMenu) {
+                        ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaturGreen,
+                            contentColor = MaturOnPrimary
+                        )
+                    } else camBtnColors,
+                    border = if (showMenu) BorderStroke(1.dp, MaturGreen) else camBtnBorder,
+                    modifier = slotModifier
+                ) {
+                    Text(
+                        "Qualidade",
+                        color = if (showMenu) MaturOnPrimary else MaturText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            val dimButton: @Composable (Modifier) -> Unit = { slotModifier ->
+                OutlinedButton(
+                    onClick = {
+                        showMenu = false
+                        showDeviceMenu = false
+                        dimmed = true
+                    },
+                    colors = camBtnColors,
+                    border = camBtnBorder,
+                    modifier = slotModifier
+                ) {
+                    Text(
+                        "Escurecer",
+                        color = MaturText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isPortrait) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        deviceButton(Modifier.weight(1f))
+                        switchButton(Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        qualityButton(Modifier.weight(1f))
+                        dimButton(Modifier.weight(1f))
+                    }
+                }
+            } else {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    deviceButton(Modifier)
+                    switchButton(Modifier)
+                    qualityButton(Modifier)
+                    dimButton(Modifier)
                 }
             }
         }
@@ -396,13 +546,13 @@ fun CameraScreen(
         // Menu Qualidade
         if (showMenu) {
             Surface(
-                color = Color(0xF207100B),
+                color = Color(0xF5F8F7F2),
                 shape = RoundedCornerShape(22.dp),
                 border = BorderStroke(1.dp, MaturBorder),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .systemBarsPadding()
-                    .padding(end = 16.dp, bottom = 84.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = if (isPortrait) 144.dp else 84.dp)
                     .widthIn(max = 360.dp)
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -471,7 +621,7 @@ fun CameraScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xE807110B))
+                    .background(Color(0xE8F8F7F2))
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -512,7 +662,7 @@ fun CameraScreen(
                                     stateText = "conectando..."
                                     showSetup = false
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturBg)
+                                colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturOnPrimary)
                             ) {
                                 Text("Transmitir", fontWeight = FontWeight.Bold)
                             }
@@ -535,7 +685,35 @@ fun CameraScreen(
                     ) { dimmed = false },
                 contentAlignment = Alignment.Center
             ) {
-                Text("Toque para clarear", color = Color(0x33FFFFFF), fontSize = 12.sp)
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = cfg.camId,
+                        color = Color(0x33FFFFFF),
+                        fontSize = if (cfg.camId.length <= 3) 120.sp else 56.sp,
+                        fontWeight = FontWeight.Black,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Toque para clarear",
+                        color = Color(0x33FFFFFF),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    if (statsText.isNotBlank()) {
+                        Text(
+                            text = statsText,
+                            color = Color(0x33FFFFFF),
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             }
         }
     }
@@ -544,14 +722,14 @@ fun CameraScreen(
 @Composable
 private fun SelectChip(label: String, active: Boolean, onClick: () -> Unit) {
     Surface(
-        color = if (active) MaturGreen else MaturBg,
+        color = if (active) MaturGreen else MaturCard,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, if (active) MaturGreen else MaturBorder),
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Text(
             label,
-            color = if (active) MaturBg else MaturText,
+            color = if (active) MaturOnPrimary else MaturText,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)

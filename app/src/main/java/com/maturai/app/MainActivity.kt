@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,8 +23,12 @@ import com.maturai.app.util.BatteryHelper
 
 private sealed interface AppScreen {
     data object Setup : AppScreen
-    data class Camera(val serverUrl: String) : AppScreen
-    data class Viewer(val serverUrl: String, val isHubMode: Boolean) : AppScreen
+    data class Camera(val serverUrl: String, val allowInsecureTls: Boolean = false) : AppScreen
+    data class Viewer(
+        val serverUrl: String,
+        val isHubMode: Boolean,
+        val allowInsecureTls: Boolean = false
+    ) : AppScreen
 }
 
 class MainActivity : ComponentActivity() {
@@ -41,7 +46,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
         val store = ConfigStore(this)
         refreshSystemStates()
 
@@ -64,8 +78,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSaveConfig = { store.save(it) },
-                        onOpenCamera = { url -> currentScreen = AppScreen.Camera(url) },
-                        onOpenViewer = { url -> currentScreen = AppScreen.Viewer(url, isHubMode = false) },
+                        onOpenCamera = { url, insecure -> currentScreen = AppScreen.Camera(url, insecure) },
+                        onOpenViewer = { url, insecure -> currentScreen = AppScreen.Viewer(url, isHubMode = false, allowInsecureTls = insecure) },
                         onStartHub = { cfg ->
                             HubForegroundService.start(this)
                             val scheme = if (cfg.hubUseHttps) "https" else "http"
@@ -78,6 +92,7 @@ class MainActivity : ComponentActivity() {
                         serverUrl = s.serverUrl,
                         initialConfig = store.load(),
                         hasCameraPermission = hasCameraPermission,
+                        allowInsecureTls = s.allowInsecureTls,
                         onRequestCameraPermission = {
                             cameraPermLauncher.launch(Manifest.permission.CAMERA)
                         },
@@ -89,6 +104,7 @@ class MainActivity : ComponentActivity() {
                         serverUrl = s.serverUrl,
                         isHubMode = s.isHubMode,
                         initialConfig = store.load(),
+                        allowInsecureTls = s.allowInsecureTls,
                         onSaveConfig = { store.save(it) },
                         onStopHubAndExit = {
                             HubForegroundService.stop(this)
