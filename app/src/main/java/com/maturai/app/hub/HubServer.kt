@@ -18,6 +18,7 @@ import java.io.EOFException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
@@ -132,41 +133,66 @@ class HubServer(
                 val input = BufferedInputStream(s.getInputStream())
                 val out = BufferedOutputStream(s.getOutputStream())
 
-                val requestLine = readAsciiLine(input) ?: return
-                val parts = requestLine.split(" ")
-                if (parts.size < 2) return
-                val method = parts[0].uppercase()
-                val rawTarget = parts[1]
+                while (running) {
+                    val requestLine = try {
+                        readAsciiLine(input)
+                    } catch (_: SocketTimeoutException) {
+                        null
+                    } catch (_: EOFException) {
+                        null
+                    } ?: break
 
-                val qIdx = rawTarget.indexOf('?')
-                val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
-                val query = parseQuery(if (qIdx >= 0) rawTarget.substring(qIdx + 1) else "")
+                    val parts = requestLine.split(" ")
+                    if (parts.size < 2) break
+                    val method = parts[0].uppercase()
+                    val rawTarget = parts[1]
+                    val httpVersion = if (parts.size >= 3) parts[2].uppercase() else "HTTP/1.1"
 
-                val headers = mutableMapOf<String, String>()
-                while (true) {
-                    val line = readAsciiLine(input) ?: return
-                    if (line.isEmpty()) break
-                    val colon = line.indexOf(':')
-                    if (colon > 0) {
-                        headers[line.substring(0, colon).trim().lowercase()] =
-                            line.substring(colon + 1).trim()
+                    val qIdx = rawTarget.indexOf('?')
+                    val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+                    val query = parseQuery(if (qIdx >= 0) rawTarget.substring(qIdx + 1) else "")
+
+                    val headers = mutableMapOf<String, String>()
+                    var headersComplete = true
+                    while (true) {
+                        val line = readAsciiLine(input)
+                        if (line == null) {
+                            headersComplete = false
+                            break
+                        }
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            headers[line.substring(0, colon).trim().lowercase()] =
+                                line.substring(colon + 1).trim()
+                        }
                     }
-                }
+                    if (!headersComplete) break
 
-                if (method == "OPTIONS") {
-                    writeResponse(out, 204, "No Content", "text/plain", ByteArray(0))
-                    return
-                }
+                    val connHeader = headers["connection"].orEmpty().lowercase()
+                    val keepAlive = when {
+                        connHeader.contains("close") -> false
+                        httpVersion == "HTTP/1.0" -> connHeader.contains("keep-alive")
+                        else -> true
+                    }
 
-                val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-                val maxBody = 6 * 1024 * 1024
-                if (contentLength > maxBody) {
-                    writeText(out, 413, "Payload Too Large", "frame grande demais")
-                    return
-                }
-                val body = if (contentLength > 0) readExact(input, contentLength) else ByteArray(0)
+                    if (method == "OPTIONS") {
+                        writeResponse(out, 204, "No Content", "text/plain", ByteArray(0), keepAlive)
+                        if (!keepAlive) break
+                        continue
+                    }
 
-                route(method, path, query, headers, body, out)
+                    val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                    val maxBody = 6 * 1024 * 1024
+                    if (contentLength > maxBody) {
+                        writeText(out, 413, "Payload Too Large", "frame grande demais", keepAlive = false)
+                        break
+                    }
+                    val body = if (contentLength > 0) readExact(input, contentLength) else ByteArray(0)
+
+                    val stayOpen = route(method, path, query, headers, body, out, keepAlive)
+                    if (!stayOpen) break
+                }
             }
         }
     }
@@ -177,15 +203,16 @@ class HubServer(
         query: Map<String, String>,
         headers: Map<String, String>,
         body: ByteArray,
-        out: BufferedOutputStream
-    ) {
+        out: BufferedOutputStream,
+        keepAlive: Boolean
+    ): Boolean {
         when {
             method == "GET" && path == "/" -> {
                 val json = JSONObject()
                     .put("app", "MaturAI Hub (Kotlin)")
                     .put("status", "/api/status")
                     .put("health", "/api/health")
-                writeJson(out, 200, "OK", json)
+                writeJson(out, 200, "OK", json, keepAlive)
             }
 
             method == "GET" && path == "/api/health" -> {
@@ -197,7 +224,7 @@ class HubServer(
                     .put("port", port)
                     .put("yolo_loaded", detector != null)
                     .put("cameras_online", onlineCount)
-                writeJson(out, 200, "OK", json)
+                writeJson(out, 200, "OK", json, keepAlive)
             }
 
             method == "GET" && path == "/api/status" -> {
@@ -219,21 +246,23 @@ class HubServer(
                         .put("detect_fps", Math.round(c.detectFps * 10.0) / 10.0)
                     arr.put(obj)
                 }
-                writeJson(out, 200, "OK", JSONObject().put("cameras", arr))
+                writeJson(out, 200, "OK", JSONObject().put("cameras", arr), keepAlive)
             }
 
             method == "POST" && path.startsWith("/api/upload/") -> {
                 val cid = URLDecoder.decode(path.removePrefix("/api/upload/"), "UTF-8").trim()
                 if (!camIdRegex.matches(cid)) {
-                    writeText(out, 400, "Bad Request", "camera_id invalido")
-                    return
+                    writeText(out, 400, "Bad Request", "camera_id invalido", keepAlive)
+                    return keepAlive
                 }
                 if (body.isEmpty()) {
-                    writeText(out, 400, "Bad Request", "frame vazio")
-                    return
+                    writeText(out, 400, "Bad Request", "frame vazio", keepAlive)
+                    return keepAlive
                 }
                 var w = headers["x-camera-width"]?.toIntOrNull() ?: 0
                 var h = headers["x-camera-height"]?.toIntOrNull() ?: 0
+                val frameSeq = headers["x-frame-seq"]?.toLongOrNull() ?: 0L
+                val streamSession = headers["x-stream-session"].orEmpty()
                 if (w <= 0 || h <= 0) {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(body, 0, body.size, opts)
@@ -241,21 +270,21 @@ class HubServer(
                     h = opts.outHeight
                 }
                 val cam = getOrCreateCamera(cid)
-                val rec = cam.pushFrame(body, w, h)
+                val rec = cam.pushFrame(body, w, h, frameSeq, streamSession)
                 ensureDetectLoop(cam)
                 val resp = JSONObject()
                     .put("ok", true)
                     .put("received", rec)
                     .put("detect_ms", Math.round(cam.detectMs * 10.0) / 10.0)
-                writeJson(out, 200, "OK", resp)
+                writeJson(out, 200, "OK", resp, keepAlive)
             }
 
             method == "GET" && path.startsWith("/api/detections/") -> {
                 val cid = URLDecoder.decode(path.removePrefix("/api/detections/"), "UTF-8")
                 val c = cameras[cid]
                 if (c == null) {
-                    writeText(out, 404, "Not Found", "camera inexistente")
-                    return
+                    writeText(out, 404, "Not Found", "camera inexistente", keepAlive)
+                    return keepAlive
                 }
                 val dets = JSONArray()
                 for (d in c.detections) {
@@ -279,15 +308,15 @@ class HubServer(
                     .put("age_ms", if (c.detectedAtMs > 0) now - c.detectedAtMs else JSONObject.NULL)
                     .put("inference_ms", Math.round(c.detectMs * 10.0) / 10.0)
                     .put("detect_fps", Math.round(c.detectFps * 10.0) / 10.0)
-                writeJson(out, 200, "OK", json)
+                writeJson(out, 200, "OK", json, keepAlive)
             }
 
             method == "GET" && path.startsWith("/api/frame/") -> {
                 val cid = URLDecoder.decode(path.removePrefix("/api/frame/"), "UTF-8")
                 val frame = cameras[cid]?.choose()
                 if (frame == null) {
-                    writeText(out, 404, "Not Found", "sem frame")
-                    return
+                    writeText(out, 404, "Not Found", "sem frame", keepAlive)
+                    return keepAlive
                 }
                 val reqQ = query["q"]?.toIntOrNull()
                 val bytes = if (reqQ != null && reqQ in 35..95) {
@@ -295,34 +324,35 @@ class HubServer(
                 } else {
                     frame.jpegBytes
                 }
-                writeResponse(out, 200, "OK", "image/jpeg", bytes)
+                writeResponse(out, 200, "OK", "image/jpeg", bytes, keepAlive)
             }
 
             method == "GET" && path.startsWith("/api/mjpeg/") -> {
                 val cid = URLDecoder.decode(path.removePrefix("/api/mjpeg/"), "UTF-8")
                 val cam = cameras[cid]
                 if (cam == null) {
-                    writeText(out, 404, "Not Found", "camera inexistente")
-                    return
+                    writeText(out, 404, "Not Found", "camera inexistente", keepAlive)
+                    return keepAlive
                 }
                 streamMjpeg(cam, query, out)
+                return false
             }
 
             method == "GET" && path == "/api/debug/config" -> {
-                writeJson(out, 200, "OK", JSONObject().put("enabled", debug))
+                writeJson(out, 200, "OK", JSONObject().put("enabled", debug), keepAlive)
             }
 
             method == "POST" && path == "/api/debug/client" -> {
                 if (!debug) {
-                    writeText(out, 404, "Not Found", "debug desativado")
-                    return
+                    writeText(out, 404, "Not Found", "debug desativado", keepAlive)
+                    return keepAlive
                 }
                 val text = body.toString(Charsets.UTF_8)
                 synchronized(clientDebug) {
                     if (clientDebug.size >= 500) clientDebug.removeFirst()
                     clientDebug.addLast(text)
                 }
-                writeJson(out, 200, "OK", JSONObject().put("ok", true))
+                writeJson(out, 200, "OK", JSONObject().put("ok", true), keepAlive)
             }
 
             method == "GET" && path == "/api/debug/dump" -> {
@@ -334,11 +364,12 @@ class HubServer(
                             .onFailure { arr.put(item) }
                     }
                 }
-                writeJson(out, 200, "OK", JSONObject().put("events", arr))
+                writeJson(out, 200, "OK", JSONObject().put("events", arr), keepAlive)
             }
 
-            else -> writeText(out, 404, "Not Found", "rota nao encontrada")
+            else -> writeText(out, 404, "Not Found", "rota nao encontrada", keepAlive)
         }
+        return keepAlive
     }
 
     private fun streamMjpeg(
@@ -412,12 +443,24 @@ class HubServer(
         }
     }
 
-    private fun writeJson(out: BufferedOutputStream, code: Int, reason: String, json: JSONObject) {
-        writeResponse(out, code, reason, "application/json; charset=utf-8", json.toString().toByteArray(Charsets.UTF_8))
+    private fun writeJson(
+        out: BufferedOutputStream,
+        code: Int,
+        reason: String,
+        json: JSONObject,
+        keepAlive: Boolean = false
+    ) {
+        writeResponse(out, code, reason, "application/json; charset=utf-8", json.toString().toByteArray(Charsets.UTF_8), keepAlive)
     }
 
-    private fun writeText(out: BufferedOutputStream, code: Int, reason: String, text: String) {
-        writeResponse(out, code, reason, "text/plain; charset=utf-8", text.toByteArray(Charsets.UTF_8))
+    private fun writeText(
+        out: BufferedOutputStream,
+        code: Int,
+        reason: String,
+        text: String,
+        keepAlive: Boolean = false
+    ) {
+        writeResponse(out, code, reason, "text/plain; charset=utf-8", text.toByteArray(Charsets.UTF_8), keepAlive)
     }
 
     private fun writeResponse(
@@ -425,7 +468,8 @@ class HubServer(
         code: Int,
         reason: String,
         contentType: String,
-        bytes: ByteArray
+        bytes: ByteArray,
+        keepAlive: Boolean = false
     ) {
         val header = buildString {
             append("HTTP/1.1 $code $reason\r\n")
@@ -434,8 +478,13 @@ class HubServer(
             append("Cache-Control: no-store\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
             append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, X-Camera-Width, X-Camera-Height\r\n")
-            append("Connection: close\r\n\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, X-Camera-Width, X-Camera-Height, X-Frame-Seq, X-Stream-Session\r\n")
+            if (keepAlive) {
+                append("Connection: keep-alive\r\n")
+                append("Keep-Alive: timeout=15\r\n\r\n")
+            } else {
+                append("Connection: close\r\n\r\n")
+            }
         }
         out.write(header.toByteArray(Charsets.US_ASCII))
         if (bytes.isNotEmpty()) out.write(bytes)

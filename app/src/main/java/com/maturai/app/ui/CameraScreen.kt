@@ -3,16 +3,19 @@ package com.maturai.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
 import android.util.Size
+import android.view.Surface
 import android.view.WindowManager
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -71,20 +74,28 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.maturai.app.data.AppConfig
+import com.maturai.app.util.FramePacer
 import com.maturai.app.util.TlsHelper
+import com.maturai.app.util.YuvEncodeScratch
+import com.maturai.app.util.chooseTargetFpsRange
+import com.maturai.app.util.encodeImageProxyToJpeg
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.ByteArrayOutputStream
-import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private const val MAX_IN_FLIGHT_UPLOADS = 4
 private val CAM_FPS_LIST = listOf(5, 10, 15, 24, 30)
 private val CAM_RES_MAP = linkedMapOf(
     360 to (640 to 360),
@@ -99,18 +110,37 @@ private data class CamDevice(val id: String, val label: String)
 private class CamRuntimeHolder(
     @Volatile var streaming: Boolean = false,
     @Volatile var camId: String = "1",
+    @Volatile var streamSession: String = UUID.randomUUID().toString(),
     @Volatile var fps: Int = 5,
     @Volatile var bitrateKbps: Int = 700,
     @Volatile var adaptive: Boolean = true,
     @Volatile var level: Float = 1f,
     @Volatile var goodStreak: Int = 0,
-    @Volatile var lossCount: Int = 0,
     @Volatile var jpegQuality: Int = 85,
-    @Volatile var lastSentMs: Long = 0L,
     @Volatile var lastStatsResetMs: Long = 0L,
-    @Volatile var sentFramesWindow: Int = 0,
-    @Volatile var sentBytesWindow: Long = 0L
-)
+    @Volatile var lastStateText: String = "desconectada",
+    val statsLock: Any = Any(),
+    var sentFramesWindow: Int = 0,
+    var sentBytesWindow: Long = 0L,
+    var rttSumWindow: Long = 0L,
+    var rttCountWindow: Int = 0,
+    var httpErrorsWindow: Int = 0,
+    var droppedBusyWindow: Int = 0,
+    var lastEncodeMs: Long = 0L
+) {
+    fun resetWindow(nowMs: Long = SystemClock.elapsedRealtime()) {
+        synchronized(statsLock) {
+            sentFramesWindow = 0
+            sentBytesWindow = 0L
+            rttSumWindow = 0L
+            rttCountWindow = 0
+            httpErrorsWindow = 0
+            droppedBusyWindow = 0
+            lastEncodeMs = 0L
+            lastStatsResetMs = nowMs
+        }
+    }
+}
 
 @OptIn(ExperimentalCamera2Interop::class)
 @Composable
@@ -159,16 +189,37 @@ fun CameraScreen(
             .connectTimeout(4, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(6, 60, TimeUnit.SECONDS))
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = 16
+                    maxRequestsPerHost = 6
+                }
+            )
         if (allowInsecureTls) TlsHelper.buildInsecureOkHttpClient(builder)
         else builder.build()
     }
-    val uploadExecutor = remember { Executors.newSingleThreadExecutor() }
+    val uploadExecutor = remember { Executors.newFixedThreadPool(MAX_IN_FLIGHT_UPLOADS) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val uploading = remember { AtomicBoolean(false) }
+    val inFlight = remember { AtomicInteger(0) }
+    val frameSeq = remember { AtomicLong(0L) }
+    val pacer = remember { FramePacer() }
+    val encodeScratch = remember { YuvEncodeScratch() }
+    val mainExecutor = remember(ctx) { ContextCompat.getMainExecutor(ctx) }
+    var activeCamera by remember { mutableStateOf<Camera?>(null) }
+    var activeAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
+    val orientation = LocalConfiguration.current.orientation
     val previewView = remember {
         PreviewView(ctx).apply {
             // COMPATIBLE garante que o overlay "Escurecer" fique por cima da câmera
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+
+    fun updateStateText(newText: String) {
+        if (runtime.lastStateText != newText) {
+            runtime.lastStateText = newText
+            mainExecutor.execute { stateText = newText }
         }
     }
 
@@ -232,99 +283,134 @@ fun CameraScreen(
                 .build()
 
             analysis.setAnalyzer(analysisExecutor) { image ->
+                var slotAcquired = false
                 try {
                     if (!runtime.streaming) return@setAnalyzer
-                    val now = SystemClock.elapsedRealtime()
                     val targetFps = max(3, (runtime.fps * runtime.level).roundToInt())
-                    val intervalMs = 1000L / targetFps
-                    if (now - runtime.lastSentMs < intervalMs) return@setAnalyzer
+                    val nowNs = SystemClock.elapsedRealtimeNanos()
+                    if (!pacer.isDue(nowNs, targetFps)) return@setAnalyzer
 
-                    if (!uploading.compareAndSet(false, true)) {
-                        runtime.lossCount++
-                        return@setAnalyzer
+                    while (true) {
+                        val cur = inFlight.get()
+                        if (cur >= MAX_IN_FLIGHT_UPLOADS) {
+                            synchronized(runtime.statsLock) { runtime.droppedBusyWindow++ }
+                            return@setAnalyzer
+                        }
+                        if (inFlight.compareAndSet(cur, cur + 1)) {
+                            slotAcquired = true
+                            break
+                        }
                     }
-                    runtime.lastSentMs = now
+                    pacer.markEmitted(nowNs, targetFps)
 
                     val encodeStart = SystemClock.elapsedRealtime()
-                    var bmp = image.toBitmap()
-                    val rot = image.imageInfo.rotationDegrees
-                    if (rot != 0) {
-                        val m = Matrix().apply { postRotate(rot.toFloat()) }
-                        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                        bmp.recycle()
-                        bmp = rotated
-                    }
-                    val frameW = bmp.width
-                    val frameH = bmp.height
-                    val targetBrKbps = max(250, (runtime.bitrateKbps * runtime.level).roundToInt())
-                    val targetBytes = max(4000, (targetBrKbps * 1000 / 8) / targetFps)
-                    val baos = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, runtime.jpegQuality, baos)
-                    bmp.recycle()
-                    val jpeg = baos.toByteArray()
+                    val encoded = encodeImageProxyToJpeg(image, runtime.jpegQuality, encodeScratch)
                     val encodeMs = SystemClock.elapsedRealtime() - encodeStart
 
-                    val ratio = jpeg.size.toDouble() / targetBytes.toDouble()
+                    val targetBrKbps = max(250, (runtime.bitrateKbps * runtime.level).roundToInt())
+                    val targetBytes = max(4000, (targetBrKbps * 1000 / 8) / targetFps)
+                    val ratio = encoded.jpeg.size.toDouble() / targetBytes.toDouble()
                     if (ratio > 1.15) runtime.jpegQuality = max(30, runtime.jpegQuality - 5)
                     else if (ratio < 0.78) runtime.jpegQuality = min(95, runtime.jpegQuality + 3)
 
-                    uploadExecutor.execute {
-                        val sendStart = SystemClock.elapsedRealtime()
-                        try {
-                            val req = Request.Builder()
-                                .url("$serverUrl/api/upload/${runtime.camId}")
-                                .addHeader("X-Camera-Width", frameW.toString())
-                                .addHeader("X-Camera-Height", frameH.toString())
-                                .post(jpeg.toRequestBody("image/jpeg".toMediaType()))
-                                .build()
-                            httpClient.newCall(req).execute().use { res ->
-                                val rtt = SystemClock.elapsedRealtime() - sendStart
-                                if (res.isSuccessful) {
-                                    stateText = "conectada · cam ${runtime.camId}"
-                                    runtime.sentFramesWindow += 1
-                                    runtime.sentBytesWindow += jpeg.size
-                                    if (runtime.adaptive) {
-                                        if (runtime.lossCount > 2 || rtt > 350) {
-                                            runtime.level = max(0.35f, runtime.level * 0.78f)
-                                            runtime.goodStreak = 0
-                                            runtime.lossCount = 0
-                                        } else if (rtt < 180) {
-                                            runtime.goodStreak++
-                                            if (runtime.goodStreak >= 4 && runtime.level < 1f) {
-                                                runtime.level = min(1f, runtime.level + 0.1f)
-                                                runtime.goodStreak = 0
+                    val seq = frameSeq.incrementAndGet()
+                    val session = runtime.streamSession
+                    val camIdSnapshot = runtime.camId
+                    val frameW = encoded.width
+                    val frameH = encoded.height
+                    val jpeg = encoded.jpeg
+                    val intervalMs = 1000L / targetFps
+
+                    try {
+                        uploadExecutor.execute {
+                            val sendStart = SystemClock.elapsedRealtime()
+                            try {
+                                val req = Request.Builder()
+                                    .url("$serverUrl/api/upload/$camIdSnapshot")
+                                    .addHeader("X-Camera-Width", frameW.toString())
+                                    .addHeader("X-Camera-Height", frameH.toString())
+                                    .addHeader("X-Frame-Seq", seq.toString())
+                                    .addHeader("X-Stream-Session", session)
+                                    .post(jpeg.toRequestBody("image/jpeg".toMediaType()))
+                                    .build()
+                                httpClient.newCall(req).execute().use { res ->
+                                    val nowMs = SystemClock.elapsedRealtime()
+                                    val rtt = nowMs - sendStart
+                                    if (res.isSuccessful) {
+                                        updateStateText("conectada · cam $camIdSnapshot")
+                                    } else {
+                                        updateStateText("HTTP ${res.code} · reconectando")
+                                    }
+                                    var statsSnapshot: String? = null
+                                    synchronized(runtime.statsLock) {
+                                        if (res.isSuccessful) {
+                                            runtime.sentFramesWindow += 1
+                                            runtime.sentBytesWindow += jpeg.size
+                                            runtime.rttSumWindow += rtt
+                                            runtime.rttCountWindow += 1
+                                            runtime.lastEncodeMs = encodeMs
+                                        } else {
+                                            runtime.httpErrorsWindow += 1
+                                        }
+                                        val elapsed = max(1L, nowMs - runtime.lastStatsResetMs)
+                                        if (elapsed >= 1200L) {
+                                            val sent = runtime.sentFramesWindow
+                                            val bytes = runtime.sentBytesWindow
+                                            val rttAvg = if (runtime.rttCountWindow > 0) {
+                                                runtime.rttSumWindow / runtime.rttCountWindow
+                                            } else rtt
+                                            val errs = runtime.httpErrorsWindow
+                                            val drops = runtime.droppedBusyWindow
+                                            val encMs = runtime.lastEncodeMs
+
+                                            if (runtime.adaptive) {
+                                                if (errs > 2 || rttAvg > 450 || (drops > sent && rttAvg > 250)) {
+                                                    runtime.level = max(0.35f, runtime.level * 0.78f)
+                                                    runtime.goodStreak = 0
+                                                } else if (errs == 0 && rttAvg < 250 && drops <= 1) {
+                                                    runtime.goodStreak++
+                                                    if (runtime.goodStreak >= 3 && runtime.level < 1f) {
+                                                        runtime.level = min(1f, runtime.level + 0.12f)
+                                                        runtime.goodStreak = 0
+                                                    }
+                                                }
                                             }
+                                            val lim = when {
+                                                encMs > intervalMs * 0.85 -> "cpu"
+                                                rttAvg > 350 || drops > max(2, sent / 2) -> "bandwidth"
+                                                else -> "none"
+                                            }
+                                            val fpsReal = (sent * 1000.0 / elapsed).roundToInt()
+                                            val kbpsReal = (bytes * 8.0 / elapsed).roundToInt()
+                                            statsSnapshot = "${frameW}×${frameH} · $fpsReal fps · $kbpsReal Kbps · RTT $rttAvg ms · ${(runtime.level * 100).roundToInt()}% · lim:$lim"
+                                            runtime.sentFramesWindow = 0
+                                            runtime.sentBytesWindow = 0L
+                                            runtime.rttSumWindow = 0L
+                                            runtime.rttCountWindow = 0
+                                            runtime.httpErrorsWindow = 0
+                                            runtime.droppedBusyWindow = 0
+                                            runtime.lastStatsResetMs = nowMs
                                         }
                                     }
-                                    val lim = when {
-                                        encodeMs > intervalMs * 0.85 -> "cpu"
-                                        rtt > 350 -> "bandwidth"
-                                        else -> "none"
+                                    statsSnapshot?.let { text ->
+                                        mainExecutor.execute { statsText = text }
                                     }
-                                    val elapsed = max(1L, SystemClock.elapsedRealtime() - runtime.lastStatsResetMs)
-                                    if (elapsed >= 1200L) {
-                                        val fpsReal = (runtime.sentFramesWindow * 1000.0 / elapsed).roundToInt()
-                                        val kbpsReal = (runtime.sentBytesWindow * 8.0 / elapsed).roundToInt()
-                                        statsText = "${frameW}×${frameH} · $fpsReal fps · $kbpsReal Kbps · RTT $rtt ms · ${(runtime.level * 100).roundToInt()}% · lim:$lim"
-                                        runtime.sentFramesWindow = 0
-                                        runtime.sentBytesWindow = 0
-                                        runtime.lastStatsResetMs = SystemClock.elapsedRealtime()
-                                    }
-                                } else {
-                                    runtime.lossCount++
-                                    stateText = "HTTP ${res.code} · reconectando"
                                 }
+                            } catch (_: Exception) {
+                                synchronized(runtime.statsLock) { runtime.httpErrorsWindow += 1 }
+                                updateStateText("reconectando...")
+                            } finally {
+                                inFlight.decrementAndGet()
                             }
-                        } catch (_: Exception) {
-                            runtime.lossCount++
-                            stateText = "reconectando..."
-                        } finally {
-                            uploading.set(false)
                         }
+                        slotAcquired = false // Ownership transferred to uploadExecutor task
+                    } catch (_: RejectedExecutionException) {
+                        // Executor shutting down
                     }
                 } catch (_: Exception) {
-                    uploading.set(false)
+                    // Skip failed frame without breaking analyzer
                 } finally {
+                    if (slotAcquired) inFlight.decrementAndGet()
                     image.close()
                 }
             }
@@ -342,11 +428,32 @@ fun CameraScreen(
 
             runCatching {
                 provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                val boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                activeCamera = boundCamera
+                activeAnalysis = analysis
             }.onFailure {
                 errorText = "Erro ao abrir câmera: ${it.message}"
             }
         }, ContextCompat.getMainExecutor(ctx))
+    }
+
+    LaunchedEffect(activeCamera, currentFps) {
+        val cam = activeCamera ?: return@LaunchedEffect
+        runCatching {
+            val ranges = Camera2CameraInfo.from(cam.cameraInfo)
+                .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            val chosen = chooseTargetFpsRange(ranges, currentFps) ?: return@runCatching
+            Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(
+                CaptureRequestOptions.Builder()
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosen)
+                    .build()
+            )
+        }
+    }
+
+    LaunchedEffect(activeAnalysis, orientation) {
+        val analysis = activeAnalysis ?: return@LaunchedEffect
+        analysis.targetRotation = view.display?.rotation ?: Surface.ROTATION_0
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -557,13 +664,16 @@ fun CameraScreen(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Perfil máximo da transmissão", fontWeight = FontWeight.Bold, color = MaturText)
-                    Text("FPS: $currentFps FPS", color = MaturMuted, fontSize = 12.sp)
+                    Text("FPS alvo: $currentFps FPS", color = MaturMuted, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         CAM_FPS_LIST.forEach { f ->
                             SelectChip("$f", currentFps == f) {
                                 currentFps = f
                                 runtime.fps = f
                                 runtime.level = 1f
+                                runtime.goodStreak = 0
+                                pacer.reset()
+                                runtime.resetWindow()
                                 cfg = cfg.copy(camFps = f)
                                 onSaveConfig(cfg)
                             }
@@ -575,24 +685,44 @@ fun CameraScreen(
                             SelectChip("${r}p", currentRes == r) {
                                 currentRes = r
                                 runtime.level = 1f
+                                runtime.goodStreak = 0
+                                pacer.reset()
+                                runtime.resetWindow()
                                 cfg = cfg.copy(camRes = r)
                                 onSaveConfig(cfg)
                             }
                         }
                     }
-                    Text("Bitrate máximo: ${formatBitrate(currentBitrate.roundToInt())}", color = MaturMuted, fontSize = 12.sp)
-                    Slider(
-                        value = currentBitrate,
-                        onValueChange = { currentBitrate = it },
-                        onValueChangeFinished = {
-                            val br = (currentBitrate / 100f).roundToInt() * 100
-                            runtime.bitrateKbps = br
-                            runtime.level = 1f
-                            cfg = cfg.copy(camBitrate = br)
-                            onSaveConfig(cfg)
-                        },
-                        valueRange = 300f..8000f
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Bitrate máximo: ${formatBitrate(currentBitrate.roundToInt())}",
+                            color = MaturMuted,
+                            fontSize = 12.sp
+                        )
+                        Slider(
+                            value = currentBitrate,
+                            onValueChange = { currentBitrate = it },
+                            onValueChangeFinished = {
+                                val br = (currentBitrate / 100f).roundToInt() * 100
+                                runtime.bitrateKbps = br
+                                runtime.level = 1f
+                                runtime.goodStreak = 0
+                                pacer.reset()
+                                runtime.resetWindow()
+                                cfg = cfg.copy(camBitrate = br)
+                                onSaveConfig(cfg)
+                            },
+                            valueRange = 300f..8000f,
+                            colors = maturSliderColors()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("300 Kbps", color = MaturMuted, fontSize = 11.sp)
+                            Text("8 Mbps", color = MaturMuted, fontSize = 11.sp)
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -655,10 +785,16 @@ fun CameraScreen(
                                         return@Button
                                     }
                                     runtime.camId = clean
-                                    runtime.lastStatsResetMs = SystemClock.elapsedRealtime()
+                                    runtime.streamSession = UUID.randomUUID().toString()
+                                    runtime.level = 1f
+                                    runtime.goodStreak = 0
+                                    frameSeq.set(0L)
+                                    pacer.reset()
+                                    runtime.resetWindow()
                                     runtime.streaming = true
                                     cfg = cfg.copy(camId = clean)
                                     onSaveConfig(cfg)
+                                    runtime.lastStateText = "conectando..."
                                     stateText = "conectando..."
                                     showSetup = false
                                 },
@@ -738,7 +874,7 @@ private fun SelectChip(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 private fun formatBitrate(kbps: Int): String =
-    if (kbps >= 1000) String.format(Locale.US, "%.1f Mbps", kbps / 1000.0) else "$kbps Kbps"
+    if (kbps >= 1000) String.format(PtBrLocale, "%.1f Mbps", kbps / 1000.0) else "$kbps Kbps"
 
 private fun listCameraDevices(context: Context): List<CamDevice> {
     val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager

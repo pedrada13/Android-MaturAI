@@ -7,10 +7,13 @@ class CameraBuffer(
     val camId: String,
     private val delayMs: Long = 180L,
     fps: Int = 5,
-    seconds: Int = 2
+    seconds: Int = 2,
+    private val nowMs: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
-    private val maxLen = maxOf(8, fps * seconds)
+    private val maxLen = maxOf(60, fps * seconds)
     private val frames = ArrayDeque<FrameItem>(maxLen)
+    private var lastSeq: Long = 0L
+    private var lastSession: String = ""
 
     @Volatile var lastSeenMs: Long = 0L
     @Volatile var width: Int = 0
@@ -24,9 +27,26 @@ class CameraBuffer(
 
     @Volatile var detectJobActive: Boolean = false
 
-    fun pushFrame(jpegBytes: ByteArray, w: Int, h: Int): Long {
-        val now = SystemClock.elapsedRealtime()
+    fun pushFrame(
+        jpegBytes: ByteArray,
+        w: Int,
+        h: Int,
+        seq: Long = 0L,
+        session: String = ""
+    ): Long {
+        val now = nowMs()
         synchronized(this) {
+            if (seq > 0L) {
+                if ((session.isNotBlank() && session != lastSession) || (lastSeenMs > 0L && now - lastSeenMs > 1500L)) {
+                    lastSeq = 0L
+                    lastSession = session
+                }
+                if (seq <= lastSeq) {
+                    return received
+                }
+                lastSeq = seq
+                if (session.isNotBlank()) lastSession = session
+            }
             if (frames.size >= maxLen) frames.removeFirst()
             frames.addLast(FrameItem(now, w, h, jpegBytes))
             width = w
@@ -41,7 +61,7 @@ class CameraBuffer(
     fun choose(): FrameItem? {
         synchronized(this) {
             if (frames.isEmpty()) return null
-            val target = SystemClock.elapsedRealtime() - delayMs
+            val target = nowMs() - delayMs
             var chosen = frames.last
             for (item in frames) {
                 if (item.atMs <= target) chosen = item else break
@@ -62,6 +82,6 @@ class CameraBuffer(
 
     fun online(): Boolean {
         val last = lastSeenMs
-        return last > 0L && (SystemClock.elapsedRealtime() - last) < 4000L
+        return last > 0L && (nowMs() - last) < 4000L
     }
 }

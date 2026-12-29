@@ -9,12 +9,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -24,11 +29,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,6 +58,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.maturai.app.data.AppConfig
@@ -192,6 +201,7 @@ fun ViewerScreen(
                     currentFrame = null
                     detections = emptyList()
                     stateText = "aguardando câmera"
+                    statsText = ""
                 } else if (selectedCamId == null || list.none { it.id == selectedCamId }) {
                     selectedCamId = list.first().id
                 }
@@ -332,61 +342,109 @@ fun ViewerScreen(
             .background(MaturBg)
             .systemBarsPadding()
     ) {
-        // Header (equivalente ao <header> do viewer.html)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("MaturAI", fontWeight = FontWeight.Black, color = MaturText, fontSize = 15.sp)
+        // Header compacto (sem status esmagado na lateral)
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "MaturAI",
+                    fontWeight = FontWeight.Black,
+                    color = MaturText,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
 
-            Box {
-                OutlinedButton(onClick = { showCamMenu = true }) {
-                    val cur = onlineCams.firstOrNull { it.id == selectedCamId }
-                    Text(cur?.id ?: "—", color = MaturText, fontSize = 12.sp)
-                }
-                DropdownMenu(expanded = showCamMenu, onDismissRequest = { showCamMenu = false }) {
-                    onlineCams.forEach { c ->
-                        DropdownMenuItem(
-                            text = { Text("${c.id}${if (c.width > 0) " · ${c.width}×${c.height}" else ""}") },
-                            onClick = {
-                                selectedCamId = c.id
-                                cfg = cfg.copy(viewerLastCam = c.id)
-                                onSaveConfig(cfg)
-                                showCamMenu = false
-                            }
+                Box {
+                    OutlinedButton(
+                        onClick = { showCamMenu = true },
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) {
+                        val cur = onlineCams.firstOrNull { it.id == selectedCamId }
+                        Text(
+                            cur?.id ?: "—",
+                            color = MaturText,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    DropdownMenu(expanded = showCamMenu, onDismissRequest = { showCamMenu = false }) {
+                        onlineCams.forEach { c ->
+                            DropdownMenuItem(
+                                text = { Text("${c.id}${if (c.width > 0) " · ${c.width}×${c.height}" else ""}") },
+                                onClick = {
+                                    selectedCamId = c.id
+                                    cfg = cfg.copy(viewerLastCam = c.id)
+                                    onSaveConfig(cfg)
+                                    showCamMenu = false
+                                }
+                            )
+                        }
+                    }
                 }
-            }
 
-            OutlinedButton(onClick = {
-                mode = if (mode == "mjpeg") "snapshot" else "mjpeg"
-                cfg = cfg.copy(viewerMode = mode)
-                onSaveConfig(cfg)
-            }) {
-                Text(if (mode == "mjpeg") "SNAP" else "MJPEG", color = MaturText, fontSize = 12.sp)
-            }
+                OutlinedButton(
+                    onClick = {
+                        mode = if (mode == "mjpeg") "snapshot" else "mjpeg"
+                        cfg = cfg.copy(viewerMode = mode)
+                        onSaveConfig(cfg)
+                    },
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        if (mode == "mjpeg") "SNAP" else "MJPEG",
+                        color = MaturText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-            OutlinedButton(onClick = { showQuality = !showQuality }) {
-                Text("Qualidade", color = if (showQuality) MaturGreen else MaturText, fontSize = 12.sp)
-            }
-
-            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                Text(
-                    stateText,
-                    fontSize = 11.sp,
-                    color = if (stateText.contains("MJPEG") || stateText.contains("SNAP")) MaturGreen else MaturMuted
-                )
-                if (statsText.isNotBlank()) {
-                    Text(statsText, fontSize = 10.sp, color = MaturMuted)
+                OutlinedButton(
+                    onClick = { showQuality = !showQuality },
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        "Qualidade",
+                        color = if (showQuality) MaturGreen else MaturText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
 
-        // Painel de RAM e CPU do app + status do Hub (quando este aparelho é o Servidor)
+        // Painel verde claro: RAM/CPU do app (PT-BR) + status do stream + status do Hub
+        val metricsText = String.format(
+            PtBrLocale,
+            "CPU %.1f%% · App %.0f MB · Livre %.1f / %.1f GB",
+            metrics.cpuPercent,
+            metrics.appRamMb,
+            metrics.deviceAvailRamMb / 1024.0,
+            metrics.deviceTotalRamMb / 1024.0
+        )
+        val isStreamingState = stateText.contains("MJPEG") || stateText.contains("SNAP")
+        val streamStatusText = if (statsText.isNotBlank() && isStreamingState) {
+            val prefix = if (mode == "mjpeg") "MJPEG" else "SNAP"
+            "$prefix · $statsText"
+        } else {
+            stateText
+        }
+
         Surface(
             color = MaturCard,
             border = BorderStroke(1.dp, MaturBorder),
@@ -395,40 +453,73 @@ fun ViewerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        String.format(
-                            Locale.US,
-                            "CPU app: %.1f%% · RAM app: %.0f MB · Livre: %.0f / %.0f MB",
-                            metrics.cpuPercent,
-                            metrics.appRamMb,
-                            metrics.deviceAvailRamMb,
-                            metrics.deviceTotalRamMb
-                        ),
-                        fontSize = 11.sp,
-                        color = MaturText
-                    )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            metricsText,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            color = MaturText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            streamStatusText,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            color = if (isStreamingState) MaturGreen else MaturMuted,
+                            fontWeight = if (isStreamingState) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (isHubMode) {
                         val info = if (hubState.error.isNotBlank()) {
                             "Erro Hub: ${hubState.error}"
                         } else {
-                            "HUB ${hubState.publicHint} · YOLO: ${if (hubState.yoloLoaded) "ON" else "sem .onnx"} · ${String.format(Locale.US, "%.1f", hubState.lastDetectMs)} ms · ${String.format(Locale.US, "%.1f", hubState.lastDetectFps)} fps · ${hubState.camerasOnline} cam(s)"
+                            "HUB ${hubState.publicHint} · YOLO: ${if (hubState.yoloLoaded) "ON" else "sem .onnx"} · ${String.format(PtBrLocale, "%.1f", hubState.lastDetectMs)} ms · ${String.format(PtBrLocale, "%.1f", hubState.lastDetectFps)} fps · ${hubState.camerasOnline} cam(s)"
                         }
-                        Text(info, fontSize = 10.sp, color = if (hubState.error.isNotBlank()) MaturDanger else MaturGreen)
+                        Text(
+                            info,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            color = if (hubState.error.isNotBlank()) MaturDanger else MaturGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-                OutlinedButton(onClick = { if (isHubMode) onStopHubAndExit() else onBack() }) {
-                    Text(if (isHubMode) "Parar Hub" else "Sair", fontSize = 11.sp, color = if (isHubMode) MaturDanger else MaturMuted)
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                    OutlinedButton(
+                        onClick = { if (isHubMode) onStopHubAndExit() else onBack() },
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            if (isHubMode) "Parar Hub" else "Sair",
+                            fontSize = 11.sp,
+                            color = if (isHubMode) MaturDanger else MaturMuted,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
 
         // Área principal do vídeo + overlay Canvas com bounding boxes
-        Box(modifier = Modifier.fillMaxSize().weight(1f).background(Color(0xFF020503))) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xFF020503))) {
             val frame = currentFrame
             if (frame != null) {
                 Image(
@@ -497,6 +588,7 @@ fun ViewerScreen(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Qualidade do recebimento", fontWeight = FontWeight.Bold, color = MaturText)
+                        Text("FPS alvo: $fps FPS", color = MaturMuted, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             VIEWER_FPS_LIST.forEach { f ->
                                 Surface(
@@ -518,18 +610,32 @@ fun ViewerScreen(
                                 }
                             }
                         }
-                        Text("Bitrate alvo: ${formatBr(bitrate.roundToInt())}", color = MaturMuted, fontSize = 12.sp)
-                        Slider(
-                            value = bitrate,
-                            onValueChange = { bitrate = it },
-                            onValueChangeFinished = {
-                                val br = (bitrate / 500f).roundToInt() * 500
-                                bitrate = br.toFloat()
-                                cfg = cfg.copy(viewerBitrate = br)
-                                onSaveConfig(cfg)
-                            },
-                            valueRange = 500f..20000f
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Bitrate alvo: ${formatBr(bitrate.roundToInt())}",
+                                color = MaturMuted,
+                                fontSize = 12.sp
+                            )
+                            Slider(
+                                value = bitrate,
+                                onValueChange = { bitrate = it },
+                                onValueChangeFinished = {
+                                    val br = (bitrate / 500f).roundToInt() * 500
+                                    bitrate = br.toFloat()
+                                    cfg = cfg.copy(viewerBitrate = br)
+                                    onSaveConfig(cfg)
+                                },
+                                valueRange = 500f..20000f,
+                                colors = maturSliderColors()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("0,5 Mbps", color = MaturMuted, fontSize = 11.sp)
+                                Text("20 Mbps", color = MaturMuted, fontSize = 11.sp)
+                            }
+                        }
                         Text(
                             "No MJPEG, o hub busca a qualidade JPEG (35–95) que cabe no bitrate alvo.",
                             fontSize = 11.sp,
@@ -567,7 +673,7 @@ fun ViewerScreen(
 }
 
 private fun formatBr(kbps: Int): String =
-    if (kbps >= 1000) String.format(Locale.US, "%.1f Mbps", kbps / 1000.0) else "$kbps Kbps"
+    if (kbps >= 500) String.format(PtBrLocale, "%.1f Mbps", kbps / 1000.0) else "$kbps Kbps"
 
 private fun readAsciiLine(input: BufferedInputStream): String? {
     val baos = ByteArrayOutputStream()
