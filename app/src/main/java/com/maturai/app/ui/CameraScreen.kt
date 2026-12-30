@@ -24,23 +24,29 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -59,9 +65,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +82,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.maturai.app.R
 import com.maturai.app.data.AppConfig
 import com.maturai.app.util.FramePacer
 import com.maturai.app.util.TlsHelper
@@ -377,7 +387,7 @@ fun CameraScreen(
                                             }
                                             val lim = when {
                                                 encMs > intervalMs * 0.85 -> "cpu"
-                                                rttAvg > 350 || drops > max(2, sent / 2) -> "bandwidth"
+                                                rttAvg > 350 || drops > max(2, sent / 2) -> "rede"
                                                 else -> "none"
                                             }
                                             val fpsReal = (sent * 1000.0 / elapsed).roundToInt()
@@ -469,22 +479,11 @@ fun CameraScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(
-                    onClick = onBack,
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xE8F8F7F2), contentColor = MaturText),
-                    border = BorderStroke(1.dp, MaturBorder)
-                ) { Text("Voltar", color = MaturText, fontSize = 12.sp) }
-                Surface(color = Color(0xD9F8F7F2), shape = RoundedCornerShape(10.dp)) {
-                    Text(
-                        "MaturAI",
-                        fontWeight = FontWeight.Black,
-                        color = MaturText,
-                        fontSize = 16.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
+            OutlinedButton(
+                onClick = onBack,
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x9BF8F7F2), contentColor = MaturText),
+                border = BorderStroke(1.dp, MaturBorder)
+            ) { Text("Voltar", color = MaturText, fontSize = 12.sp) }
             Surface(color = Color(0xE8DFF3EA), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaturBorder)) {
                 Text(
                     stateText,
@@ -517,18 +516,20 @@ fun CameraScreen(
             val buttonModifier: (Modifier) -> Modifier = { base ->
                 if (isPortrait) base.fillMaxWidth() else base
             }
+            val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
             val camBtnColors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Color(0xE8F8F7F2),
+                containerColor = Color(0x9BF8F7F2),
                 contentColor = MaturText
             )
             val camBtnBorder = BorderStroke(1.dp, MaturBorder)
+            val compactIconPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
             val deviceButton: @Composable (Modifier) -> Unit = { slotModifier ->
                 Box(modifier = slotModifier) {
                     OutlinedButton(
                         onClick = { showDeviceMenu = true },
                         colors = camBtnColors,
                         border = camBtnBorder,
-                        modifier = buttonModifier(Modifier)
+                        modifier = buttonModifier(Modifier).height(40.dp)
                     ) {
                         Text(
                             devices.firstOrNull { it.id == selectedDeviceId }?.label ?: "Lente",
@@ -562,15 +563,16 @@ fun CameraScreen(
                     },
                     colors = camBtnColors,
                     border = camBtnBorder,
-                    modifier = slotModifier
+                    contentPadding = compactIconPadding,
+                    modifier = slotModifier.width(56.dp).height(40.dp)
                 ) {
-                    Text(
-                        "Trocar",
-                        color = MaturText,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                    Image(
+                        painter = painterResource(
+                            if (isLightTheme) R.drawable.ic_switch_camera_black else R.drawable.ic_switch_camera_white
+                        ),
+                        contentDescription = "Trocar câmera",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -579,12 +581,12 @@ fun CameraScreen(
                     onClick = { showMenu = !showMenu },
                     colors = if (showMenu) {
                         ButtonDefaults.outlinedButtonColors(
-                            containerColor = MaturGreen,
+                            containerColor = MaturGreen.copy(alpha = 0.70f),
                             contentColor = MaturOnPrimary
                         )
                     } else camBtnColors,
                     border = if (showMenu) BorderStroke(1.dp, MaturGreen) else camBtnBorder,
-                    modifier = slotModifier
+                    modifier = slotModifier.height(40.dp)
                 ) {
                     Text(
                         "Qualidade",
@@ -605,15 +607,16 @@ fun CameraScreen(
                     },
                     colors = camBtnColors,
                     border = camBtnBorder,
-                    modifier = slotModifier
+                    contentPadding = compactIconPadding,
+                    modifier = slotModifier.width(56.dp).height(40.dp)
                 ) {
-                    Text(
-                        "Escurecer",
-                        color = MaturText,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                    Image(
+                        painter = painterResource(
+                            if (isLightTheme) R.drawable.ic_battery_plus_black else R.drawable.ic_battery_plus_white
+                        ),
+                        contentDescription = "Escurecer",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(width = 26.dp, height = 18.dp)
                     )
                 }
             }
@@ -626,7 +629,7 @@ fun CameraScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         deviceButton(Modifier.weight(1f))
-                        switchButton(Modifier.weight(1f))
+                        switchButton(Modifier)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -634,7 +637,7 @@ fun CameraScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         qualityButton(Modifier.weight(1f))
-                        dimButton(Modifier.weight(1f))
+                        dimButton(Modifier)
                     }
                 }
             } else {
