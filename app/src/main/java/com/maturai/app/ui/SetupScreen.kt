@@ -14,14 +14,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -39,9 +43,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.maturai.app.R
 import com.maturai.app.data.AppConfig
 import com.maturai.app.data.ConfigStore
 import com.maturai.app.data.ServerUrlHelper
@@ -58,6 +64,8 @@ fun SetupScreen(
     initialConfig: AppConfig,
     hasCameraPermission: Boolean,
     isIgnoringBattery: Boolean,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
     onRequestCameraPermission: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onRequestNotificationsIfNeeded: () -> Unit,
@@ -150,12 +158,41 @@ fun SetupScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column {
-            Text("MaturAI", fontSize = 26.sp, fontWeight = FontWeight.Black, color = MaturText)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("MaturAI", fontSize = 26.sp, fontWeight = FontWeight.Black, color = MaturText)
+                Surface(
+                    color = MaturCard,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, MaturCardBorder)
+                ) {
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (isDarkTheme) R.drawable.ic_theme_sun else R.drawable.ic_theme_moon
+                            ),
+                            contentDescription = if (isDarkTheme) {
+                                "Mudar para tema Menta"
+                            } else {
+                                "Mudar para tema Escuro"
+                            },
+                            tint = MaturMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
             Text(
-                "APK nativo (Android 9+): escolha se este celular será Câmera, Viewer ou Hub com YOLOv8n.",
+                "Escolha se este aparelho será Câmera, Visualizador (viewer) ou Hub (o servidor) com o modelo de IA local.",
                 fontSize = 13.sp,
-                color = MaturText
+                color = MaturMuted
             )
         }
 
@@ -528,13 +565,13 @@ fun SetupScreen(
                     )
                     if (tlsWarn != null) {
                         Surface(
-                            color = androidx.compose.ui.graphics.Color(0x26FFC107),
+                            color = MaturWarnBg,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0x80D4A017))
+                            border = BorderStroke(1.dp, MaturWarnBorder)
                         ) {
                             Text(
                                 "⚠ $tlsWarn\n\nVocê pode continuar mesmo assim — a câmera e o viewer funcionarão normalmente sobre HTTPS.",
-                                color = androidx.compose.ui.graphics.Color(0xFF5D4000),
+                                color = MaturWarnText,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(10.dp)
                             )
@@ -575,7 +612,7 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
     Surface(
         color = MaturCard,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaturBorder),
+        border = BorderStroke(1.dp, MaturCardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

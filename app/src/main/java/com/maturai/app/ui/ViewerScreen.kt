@@ -519,7 +519,7 @@ fun ViewerScreen(
         }
 
         // Área principal do vídeo + overlay Canvas com bounding boxes
-        Box(modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xFF020503))) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f).background(MaturVideoBg)) {
             val frame = currentFrame
             if (frame != null) {
                 Image(
@@ -546,12 +546,24 @@ fun ViewerScreen(
                 val ox = (size.width - srcW * scale) / 2f
                 val oy = (size.height - srcH * scale) / 2f
 
+                val greenColor = MaturGreen
+                val labelBgColor = android.graphics.Color.rgb(
+                    (greenColor.red * 255f).roundToInt(),
+                    (greenColor.green * 255f).roundToInt(),
+                    (greenColor.blue * 255f).roundToInt()
+                )
+                val labelFgColor = MaturOnPrimary
+                val labelTextColor = android.graphics.Color.rgb(
+                    (labelFgColor.red * 255f).roundToInt(),
+                    (labelFgColor.green * 255f).roundToInt(),
+                    (labelFgColor.blue * 255f).roundToInt()
+                )
                 val bgPaint = Paint().apply {
-                    color = android.graphics.Color.parseColor("#4F8F77")
+                    color = labelBgColor
                     style = Paint.Style.FILL
                 }
                 val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.WHITE
+                    color = labelTextColor
                     textSize = 30f
                     typeface = Typeface.DEFAULT_BOLD
                 }
@@ -578,9 +590,9 @@ fun ViewerScreen(
             // Menu Qualidade
             if (showQuality) {
                 Surface(
-                    color = Color(0xF5F8F7F2),
+                    color = MaturMenuBg,
                     shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, MaturBorder),
+                    border = BorderStroke(1.dp, MaturCardBorder),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
@@ -648,9 +660,9 @@ fun ViewerScreen(
             // DebugBox (equivalente ao <pre id="debugBox"> do viewer.html)
             if (debugEnabled) {
                 Surface(
-                    color = Color(0xDD1A221E),
+                    color = MaturDebugBg,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaturGreen),
+                    border = BorderStroke(1.dp, MaturDebugBorder),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(10.dp)
@@ -659,7 +671,7 @@ fun ViewerScreen(
                 ) {
                     Text(
                         debugLines.joinToString("\n").ifBlank { "debug ativo..." },
-                        color = MaturCard,
+                        color = MaturDebugText,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp,
                         modifier = Modifier

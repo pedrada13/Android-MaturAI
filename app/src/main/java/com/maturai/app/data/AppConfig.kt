@@ -34,7 +34,10 @@ data class AppConfig(
     val viewerMode: String = "mjpeg", // "mjpeg" ou "snapshot"
     val viewerFps: Int = 5,
     val viewerBitrate: Int = 700,
-    val viewerLastCam: String = ""
+    val viewerLastCam: String = "",
+
+    // Tema visual (false = Menta claro, true = Escuro do HTML)
+    val darkTheme: Boolean = false
 )
 
 object ServerUrlHelper {

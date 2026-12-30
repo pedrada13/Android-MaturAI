@@ -481,10 +481,10 @@ fun CameraScreen(
         ) {
             OutlinedButton(
                 onClick = onBack,
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0x9BF8F7F2), contentColor = MaturText),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = MaturControlBg, contentColor = MaturText),
                 border = BorderStroke(1.dp, MaturBorder)
             ) { Text("Voltar", color = MaturText, fontSize = 12.sp) }
-            Surface(color = Color(0xE8DFF3EA), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaturBorder)) {
+            Surface(color = MaturPillBg, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaturBorder)) {
                 Text(
                     stateText,
                     color = if (stateText.startsWith("conectada")) MaturGreen else MaturText,
@@ -504,7 +504,7 @@ fun CameraScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (statsText.isNotBlank()) {
-                Surface(color = Color(0xD9F8F7F2), shape = RoundedCornerShape(8.dp)) {
+                Surface(color = MaturStatsBg, shape = RoundedCornerShape(8.dp)) {
                     Text(
                         statsText,
                         color = MaturText,
@@ -518,7 +518,7 @@ fun CameraScreen(
             }
             val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
             val camBtnColors = ButtonDefaults.outlinedButtonColors(
-                containerColor = Color(0x9BF8F7F2),
+                containerColor = MaturControlBg,
                 contentColor = MaturText
             )
             val camBtnBorder = BorderStroke(1.dp, MaturBorder)
@@ -656,9 +656,9 @@ fun CameraScreen(
         // Menu Qualidade
         if (showMenu) {
             Surface(
-                color = Color(0xF5F8F7F2),
+                color = MaturMenuBg,
                 shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.dp, MaturBorder),
+                border = BorderStroke(1.dp, MaturCardBorder),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .systemBarsPadding()
@@ -754,14 +754,14 @@ fun CameraScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xE8F8F7F2))
+                    .background(MaturSetupOverlayBg)
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
                     color = MaturCard,
                     shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.dp, MaturBorder),
+                    border = BorderStroke(1.dp, MaturCardBorder),
                     modifier = Modifier.widthIn(max = 420.dp)
                 ) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

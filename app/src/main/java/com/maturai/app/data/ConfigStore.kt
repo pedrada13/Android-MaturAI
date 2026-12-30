@@ -34,7 +34,8 @@ class ConfigStore(private val context: Context) {
         viewerMode = prefs.getString("viewerMode", "mjpeg") ?: "mjpeg",
         viewerFps = prefs.getInt("viewerFps", 5),
         viewerBitrate = prefs.getInt("viewerBitrate", 700),
-        viewerLastCam = prefs.getString("viewerLastCam", "") ?: ""
+        viewerLastCam = prefs.getString("viewerLastCam", "") ?: "",
+        darkTheme = prefs.getBoolean("darkTheme", false)
     )
 
     fun save(c: AppConfig) {
@@ -66,6 +67,7 @@ class ConfigStore(private val context: Context) {
             .putInt("viewerFps", c.viewerFps)
             .putInt("viewerBitrate", c.viewerBitrate)
             .putString("viewerLastCam", c.viewerLastCam)
+            .putBoolean("darkTheme", c.darkTheme)
             .apply()
     }
 

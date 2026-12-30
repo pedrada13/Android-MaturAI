@@ -9,6 +9,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private var hasCameraPermission by mutableStateOf(false)
     private var isIgnoringBattery by mutableStateOf(false)
     private var currentScreen by mutableStateOf<AppScreen>(AppScreen.Setup)
+    private var isDarkTheme by mutableStateOf(false)
 
     private val cameraPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -46,26 +48,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            ),
-            navigationBarStyle = SystemBarStyle.light(
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT
-            )
-        )
         val store = ConfigStore(this)
+        isDarkTheme = store.load().darkTheme
+        applySystemBars(isDarkTheme)
         refreshSystemStates()
 
         setContent {
-            MaturAITheme {
+            LaunchedEffect(isDarkTheme) {
+                applySystemBars(isDarkTheme)
+            }
+            MaturAITheme(darkTheme = isDarkTheme) {
                 when (val s = currentScreen) {
                     is AppScreen.Setup -> SetupScreen(
                         initialConfig = store.load(),
                         hasCameraPermission = hasCameraPermission,
                         isIgnoringBattery = isIgnoringBattery,
+                        isDarkTheme = isDarkTheme,
+                        onToggleTheme = {
+                            val next = !isDarkTheme
+                            isDarkTheme = next
+                            store.save(store.load().copy(darkTheme = next))
+                        },
                         onRequestCameraPermission = {
                             cameraPermLauncher.launch(Manifest.permission.CAMERA)
                         },
@@ -77,7 +80,7 @@ class MainActivity : ComponentActivity() {
                                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                         },
-                        onSaveConfig = { store.save(it) },
+                        onSaveConfig = { store.save(it.copy(darkTheme = isDarkTheme)) },
                         onOpenCamera = { url, insecure -> currentScreen = AppScreen.Camera(url, insecure) },
                         onOpenViewer = { url, insecure -> currentScreen = AppScreen.Viewer(url, isHubMode = false, allowInsecureTls = insecure) },
                         onStartHub = { cfg ->
@@ -120,6 +123,18 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshSystemStates()
+    }
+
+    private fun applySystemBars(darkTheme: Boolean) {
+        val style = if (darkTheme) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
 
     private fun refreshSystemStates() {
