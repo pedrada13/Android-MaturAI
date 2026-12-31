@@ -2,7 +2,6 @@ package com.maturai.app.ui
 
 import android.app.Activity
 import android.content.Context
-import android.content.res.Configuration
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
@@ -45,8 +44,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -127,7 +124,17 @@ private val CAM_RES_MAP = linkedMapOf(
     1440 to (2560 to 1440)
 )
 
-private data class CamDevice(val id: String, val label: String)
+internal enum class CameraFacing {
+    BACK,
+    FRONT,
+    EXTERNAL,
+    UNKNOWN
+}
+
+internal data class CamDevice(
+    val id: String,
+    val facing: CameraFacing
+)
 
 private class CamRuntimeHolder(
     @Volatile var streaming: Boolean = false,
@@ -176,14 +183,12 @@ fun CameraScreen(
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
-    val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var cfg by remember { mutableStateOf(initialConfig) }
     var camIdInput by remember { mutableStateOf(cfg.camId) }
     var showSetup by remember { mutableStateOf(true) }
     var showMenu by remember { mutableStateOf(false) }
-    var showDeviceMenu by remember { mutableStateOf(false) }
     var dimmed by remember { mutableStateOf(false) }
     val connectionTracker = remember { CameraConnectionTracker(DISCONNECT_TIMEOUT_MS) }
     var connectionState by remember { mutableStateOf(CameraConnectionState.RECONNECTING) }
@@ -191,7 +196,7 @@ fun CameraScreen(
     var statsText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
 
-    val devices = remember { listCameraDevices(ctx) }
+    var devices by remember { mutableStateOf(listCameraDevices(ctx)) }
     var selectedDeviceId by remember { mutableStateOf(devices.firstOrNull()?.id ?: "") }
     var currentFps by remember { mutableIntStateOf(cfg.camFps) }
     var currentRes by remember { mutableIntStateOf(cfg.camRes) }
@@ -338,6 +343,24 @@ fun CameraScreen(
         val future = ProcessCameraProvider.getInstance(ctx)
         future.addListener({
             val provider = future.get()
+            val providerDevices = orderCameraDevicesBackFirst(
+                provider.availableCameraInfos.mapNotNull { info ->
+                    runCatching {
+                        val cam2 = Camera2CameraInfo.from(info)
+                        CamDevice(
+                            id = cam2.cameraId,
+                            facing = cam2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING).toCameraFacing()
+                        )
+                    }.getOrNull()
+                }
+            )
+            if (providerDevices.isNotEmpty() && providerDevices != devices) {
+                devices = providerDevices
+                if (selectedDeviceId.isNotBlank() && providerDevices.none { it.id == selectedDeviceId }) {
+                    selectedDeviceId = providerDevices.first().id
+                    return@addListener
+                }
+            }
             val (w, h) = CAM_RES_MAP[currentRes] ?: (960 to 540)
             val resSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
@@ -454,11 +477,18 @@ fun CameraScreen(
                                             val lim = when {
                                                 encMs > intervalMs * 0.85 -> "cpu"
                                                 rttAvg > 350 || drops > max(2, sent / 2) -> "rede"
-                                                else -> "none"
+                                                else -> "nada"
                                             }
                                             val fpsReal = (sent * 1000.0 / elapsed).roundToInt()
-                                            val kbpsReal = (bytes * 8.0 / elapsed).roundToInt()
-                                            statsSnapshot = "${frameW}×${frameH} · $fpsReal fps · $kbpsReal Kbps · RTT $rttAvg ms · ${(runtime.level * 100).roundToInt()}% · lim:$lim"
+                                            val kbpsReal = bytes * 8.0 / elapsed
+                                            statsSnapshot = formatCameraStats(
+                                                frameW = frameW,
+                                                frameH = frameH,
+                                                fpsReal = fpsReal,
+                                                kbpsReal = kbpsReal,
+                                                levelPercent = (runtime.level * 100).roundToInt(),
+                                                limiter = lim
+                                            )
                                             runtime.sentFramesWindow = 0
                                             runtime.sentBytesWindow = 0L
                                             runtime.rttSumWindow = 0L
@@ -540,7 +570,7 @@ fun CameraScreen(
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 
-        // Topo (brand + pill de status)
+        // Topo (Voltar + estatísticas centralizadas + pill de status)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -548,176 +578,121 @@ fun CameraScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp)
                 .align(Alignment.TopCenter),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
-                onClick = onBack,
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = MaturControlBg, contentColor = MaturText),
-                border = BorderStroke(1.dp, MaturBorder)
-            ) { Text("Voltar", color = MaturText, fontSize = 12.sp) }
+            CameraBackButton(onClick = onBack)
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                if (statsText.isNotBlank()) {
+                    Surface(
+                        color = MaturControlBg,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, MaturBorder)
+                    ) {
+                        Text(
+                            statsText,
+                            color = MaturText,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
             CameraStatusPill(
                 camId = cfg.camId,
                 connectionState = connectionState
             )
         }
 
-        // Controles inferiores (equivalente à barra .bottom do camera.html)
-        Column(
+        // Controles inferiores (trocar câmera, qualidade, escurecer)
+        val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val camBtnColors = ButtonDefaults.outlinedButtonColors(
+            containerColor = MaturControlBg,
+            contentColor = MaturText
+        )
+        val camBtnBorder = BorderStroke(1.dp, MaturBorder)
+        val compactIconPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+        val switchButton: @Composable (Modifier) -> Unit = { slotModifier ->
+            OutlinedButton(
+                onClick = { selectedDeviceId = nextCameraDeviceId(devices, selectedDeviceId) },
+                colors = camBtnColors,
+                border = camBtnBorder,
+                contentPadding = compactIconPadding,
+                modifier = slotModifier.width(56.dp).height(40.dp)
+            ) {
+                Image(
+                    painter = painterResource(
+                        if (isLightTheme) R.drawable.ic_switch_camera_black else R.drawable.ic_switch_camera_white
+                    ),
+                    contentDescription = "Trocar câmera",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        val qualityButton: @Composable (Modifier) -> Unit = { slotModifier ->
+            OutlinedButton(
+                onClick = { showMenu = !showMenu },
+                colors = if (showMenu) {
+                    ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaturGreen.copy(alpha = 0.70f),
+                        contentColor = MaturOnPrimary
+                    )
+                } else camBtnColors,
+                border = if (showMenu) BorderStroke(1.dp, MaturGreen) else camBtnBorder,
+                contentPadding = compactIconPadding,
+                modifier = slotModifier.width(56.dp).height(40.dp)
+            ) {
+                Image(
+                    painter = painterResource(
+                        if (isLightTheme) R.drawable.ic_quality_black else R.drawable.ic_quality_white
+                    ),
+                    contentDescription = "Qualidade",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        val dimButton: @Composable (Modifier) -> Unit = { slotModifier ->
+            OutlinedButton(
+                onClick = {
+                    showMenu = false
+                    dimmed = true
+                },
+                colors = camBtnColors,
+                border = camBtnBorder,
+                contentPadding = compactIconPadding,
+                modifier = slotModifier.width(56.dp).height(40.dp)
+            ) {
+                Image(
+                    painter = painterResource(
+                        if (isLightTheme) R.drawable.ic_battery_plus_black else R.drawable.ic_battery_plus_white
+                    ),
+                    contentDescription = "Escurecer",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(width = 26.dp, height = 18.dp)
+                )
+            }
+        }
+
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .systemBarsPadding()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (statsText.isNotBlank()) {
-                Surface(color = MaturStatsBg, shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        statsText,
-                        color = MaturText,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-            val buttonModifier: (Modifier) -> Modifier = { base ->
-                if (isPortrait) base.fillMaxWidth() else base
-            }
-            val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
-            val camBtnColors = ButtonDefaults.outlinedButtonColors(
-                containerColor = MaturControlBg,
-                contentColor = MaturText
-            )
-            val camBtnBorder = BorderStroke(1.dp, MaturBorder)
-            val compactIconPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-            val deviceButton: @Composable (Modifier) -> Unit = { slotModifier ->
-                Box(modifier = slotModifier) {
-                    OutlinedButton(
-                        onClick = { showDeviceMenu = true },
-                        colors = camBtnColors,
-                        border = camBtnBorder,
-                        modifier = buttonModifier(Modifier).height(40.dp)
-                    ) {
-                        Text(
-                            devices.firstOrNull { it.id == selectedDeviceId }?.label ?: "Lente",
-                            color = MaturText,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    DropdownMenu(expanded = showDeviceMenu, onDismissRequest = { showDeviceMenu = false }) {
-                        devices.forEach { d ->
-                            DropdownMenuItem(
-                                text = { Text(d.label) },
-                                onClick = {
-                                    selectedDeviceId = d.id
-                                    showDeviceMenu = false
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-            val switchButton: @Composable (Modifier) -> Unit = { slotModifier ->
-                OutlinedButton(
-                    onClick = {
-                        if (devices.isNotEmpty()) {
-                            val idx = devices.indexOfFirst { it.id == selectedDeviceId }
-                            selectedDeviceId = devices[(idx + 1) % devices.size].id
-                        }
-                    },
-                    colors = camBtnColors,
-                    border = camBtnBorder,
-                    contentPadding = compactIconPadding,
-                    modifier = slotModifier.width(56.dp).height(40.dp)
-                ) {
-                    Image(
-                        painter = painterResource(
-                            if (isLightTheme) R.drawable.ic_switch_camera_black else R.drawable.ic_switch_camera_white
-                        ),
-                        contentDescription = "Trocar câmera",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-            val qualityButton: @Composable (Modifier) -> Unit = { slotModifier ->
-                OutlinedButton(
-                    onClick = { showMenu = !showMenu },
-                    colors = if (showMenu) {
-                        ButtonDefaults.outlinedButtonColors(
-                            containerColor = MaturGreen.copy(alpha = 0.70f),
-                            contentColor = MaturOnPrimary
-                        )
-                    } else camBtnColors,
-                    border = if (showMenu) BorderStroke(1.dp, MaturGreen) else camBtnBorder,
-                    modifier = slotModifier.height(40.dp)
-                ) {
-                    Text(
-                        "Qualidade",
-                        color = if (showMenu) MaturOnPrimary else MaturText,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            val dimButton: @Composable (Modifier) -> Unit = { slotModifier ->
-                OutlinedButton(
-                    onClick = {
-                        showMenu = false
-                        showDeviceMenu = false
-                        dimmed = true
-                    },
-                    colors = camBtnColors,
-                    border = camBtnBorder,
-                    contentPadding = compactIconPadding,
-                    modifier = slotModifier.width(56.dp).height(40.dp)
-                ) {
-                    Image(
-                        painter = painterResource(
-                            if (isLightTheme) R.drawable.ic_battery_plus_black else R.drawable.ic_battery_plus_white
-                        ),
-                        contentDescription = "Escurecer",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(width = 26.dp, height = 18.dp)
-                    )
-                }
-            }
-
-            if (isPortrait) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        deviceButton(Modifier.weight(1f))
-                        switchButton(Modifier)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        qualityButton(Modifier.weight(1f))
-                        dimButton(Modifier)
-                    }
-                }
-            } else {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    deviceButton(Modifier)
-                    switchButton(Modifier)
-                    qualityButton(Modifier)
-                    dimButton(Modifier)
-                }
-            }
+            switchButton(Modifier)
+            qualityButton(Modifier)
+            dimButton(Modifier)
         }
 
         // Menu Qualidade
@@ -729,7 +704,7 @@ fun CameraScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .systemBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = if (isPortrait) 144.dp else 84.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 68.dp)
                     .widthIn(max = 360.dp)
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -927,6 +902,33 @@ fun CameraScreen(
 }
 
 @Composable
+internal fun CameraBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    OutlinedButton(
+        onClick = onClick,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = MaturControlBg,
+            contentColor = MaturText
+        ),
+        border = BorderStroke(1.dp, MaturBorder),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        modifier = modifier.width(56.dp).height(40.dp)
+    ) {
+        Image(
+            painter = painterResource(
+                if (isLightTheme) R.drawable.ic_back_black else R.drawable.ic_back_white
+            ),
+            contentDescription = "Voltar",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
 internal fun CameraStatusPill(
     camId: String,
     connectionState: CameraConnectionState,
@@ -1003,21 +1005,47 @@ private fun SelectChip(label: String, active: Boolean, onClick: () -> Unit) {
     }
 }
 
+private fun Int?.toCameraFacing(): CameraFacing = when (this) {
+    CameraCharacteristics.LENS_FACING_BACK -> CameraFacing.BACK
+    CameraCharacteristics.LENS_FACING_FRONT -> CameraFacing.FRONT
+    CameraCharacteristics.LENS_FACING_EXTERNAL -> CameraFacing.EXTERNAL
+    else -> CameraFacing.UNKNOWN
+}
+
+internal fun orderCameraDevicesBackFirst(devices: List<CamDevice>): List<CamDevice> =
+    devices.sortedBy { it.facing.ordinal }
+
+internal fun nextCameraDeviceId(devices: List<CamDevice>, currentId: String): String {
+    if (devices.isEmpty()) return currentId
+    val idx = devices.indexOfFirst { it.id == currentId }
+    return devices[(idx + 1) % devices.size].id
+}
+
+internal fun formatCameraStats(
+    frameW: Int,
+    frameH: Int,
+    fpsReal: Int,
+    kbpsReal: Double,
+    levelPercent: Int,
+    limiter: String
+): String {
+    val mbps = max(0.0, kbpsReal) / 1000.0
+    val rateText = String.format(PtBrLocale, "%.1f M/s", mbps)
+    return "${frameW}×${frameH} · $fpsReal fps · $rateText · ${levelPercent}% · lim:$limiter"
+}
+
 private fun formatBitrate(kbps: Int): String =
     if (kbps >= 1000) String.format(PtBrLocale, "%.1f Mbps", kbps / 1000.0) else "$kbps Kbps"
 
 private fun listCameraDevices(context: Context): List<CamDevice> {
     val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     return runCatching {
-        cm.cameraIdList.mapIndexed { idx, id ->
-            val chars = cm.getCameraCharacteristics(id)
-            val facing = when (chars.get(CameraCharacteristics.LENS_FACING)) {
-                CameraCharacteristics.LENS_FACING_BACK -> "Traseira"
-                CameraCharacteristics.LENS_FACING_FRONT -> "Frontal"
-                CameraCharacteristics.LENS_FACING_EXTERNAL -> "Externa"
-                else -> "Câmera"
-            }
-            CamDevice(id, "$facing ${idx + 1}")
+        val raw = cm.cameraIdList.map { id ->
+            val facing = runCatching {
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+            }.getOrNull().toCameraFacing()
+            CamDevice(id = id, facing = facing)
         }
+        orderCameraDevicesBackFirst(raw)
     }.getOrDefault(emptyList())
 }
