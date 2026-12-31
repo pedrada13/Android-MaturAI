@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <path
+        android:fillColor="@color/ic_cam_color"
+        android:fillType="evenOdd"
+        android:pathData="M17,101 L103,101 C109.08,101 114,96.08 114,90 L114,44 C114,39.03 109.97,35 105,35 L87,35 Q83.75,35 81.5,32 L74,22 Q71.75,19 68.5,19 L51.5,19 Q48.25,19 46,22 L38.5,32 Q36.25,35 33,35 L31,35 Q29.5,35 29,33.5 L28.2,31 Q27.7,29.5 26.2,29.5 L21.8,29.5 Q20.3,29.5 19.8,31 L19,33.5 Q18.5,35 17,35 L15,35 C10.03,35 6,39.03 6,44 L6,90 C6,96.08 10.92,101 17,101 Z M18.5,42.5 L30.5,42.5 A3.5,3.5 0 0,1 30.5,49.5 L18.5,49.5 A3.5,3.5 0 0,1 18.5,42.5 Z M97.2,46 A3.8,3.8 0 1,0 104.8,46 A3.8,3.8 0 1,0 97.2,46 Z M61.5,48 L70.5,48 L70.5,74 L75.5,74 L75.5,80.5 L70.5,80.5 L70.5,89 L63,89 L63,80.5 L44.5,80.5 L44.5,74 Z M63,58.5 L52.9,74 L63,74 Z" />
+</vector>

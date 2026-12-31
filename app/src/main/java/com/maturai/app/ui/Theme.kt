@@ -55,7 +55,7 @@ private val MintPalette = MaturPalette(
     warnText = Color(0xFF5D4000),
     controlBg = Color(0x9BF8F7F2),
     menuBg = Color(0xF5F8F7F2),
-    pillBg = Color(0xE8DFF3EA),
+    pillBg = Color(0xE8FFFFFF),
     statsBg = Color(0xD9F8F7F2),
     setupOverlayBg = Color(0xE8F8F7F2),
     videoBg = Color(0xFF2F3A35),
@@ -82,7 +82,7 @@ private val DarkPalette = MaturPalette(
     warnText = Color(0xFFF2D479),
     controlBg = Color(0xDD09130D),    // --control-bg:#09130ddd (camera.html)
     menuBg = Color(0xF207100B),       // --card-bg / --menu-bg:#07100bf2
-    pillBg = Color(0xDD09130D),       // --control-bg:#09130ddd
+    pillBg = Color(0xDD000000),       // preto translúcido no tema escuro
     statsBg = Color(0xDD09130D),
     setupOverlayBg = Color(0xEB061009), // --setup-bg dark stop #061009
     videoBg = Color(0xFF020503),      // --video-bg:#020503
@@ -115,6 +115,10 @@ val MaturVideoBg: Color get() = activePalette.videoBg
 val MaturDebugBg: Color get() = activePalette.debugBg
 val MaturDebugBorder: Color get() = activePalette.debugBorder
 val MaturDebugText: Color get() = activePalette.debugText
+
+val MaturStatusConnected = Color(0xFF22C55E)
+val MaturStatusWarning = Color(0xFFF5B700)
+val MaturStatusDisconnected = Color(0xFFE53935)
 
 val PtBrLocale: Locale = Locale.forLanguageTag("pt-BR")
 

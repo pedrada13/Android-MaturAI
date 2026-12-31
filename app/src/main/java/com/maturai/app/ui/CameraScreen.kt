@@ -41,11 +41,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -84,11 +86,17 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.maturai.app.R
 import com.maturai.app.data.AppConfig
+import com.maturai.app.util.CameraConnectionState
+import com.maturai.app.util.CameraConnectionTracker
 import com.maturai.app.util.FramePacer
 import com.maturai.app.util.TlsHelper
 import com.maturai.app.util.YuvEncodeScratch
 import com.maturai.app.util.chooseTargetFpsRange
 import com.maturai.app.util.encodeImageProxyToJpeg
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
@@ -101,11 +109,15 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val MAX_IN_FLIGHT_UPLOADS = 4
+private const val HEARTBEAT_CONNECTED_INTERVAL_MS = 10_000L
+private const val HEARTBEAT_RECOVERY_INTERVAL_MS = 5_000L
+private const val DISCONNECT_TIMEOUT_MS = 30_000L
 private val CAM_FPS_LIST = listOf(5, 10, 15, 24, 30)
 private val CAM_RES_MAP = linkedMapOf(
     360 to (640 to 360),
@@ -128,7 +140,6 @@ private class CamRuntimeHolder(
     @Volatile var goodStreak: Int = 0,
     @Volatile var jpegQuality: Int = 85,
     @Volatile var lastStatsResetMs: Long = 0L,
-    @Volatile var lastStateText: String = "desconectada",
     val statsLock: Any = Any(),
     var sentFramesWindow: Int = 0,
     var sentBytesWindow: Long = 0L,
@@ -174,7 +185,9 @@ fun CameraScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showDeviceMenu by remember { mutableStateOf(false) }
     var dimmed by remember { mutableStateOf(false) }
-    var stateText by remember { mutableStateOf("desconectada") }
+    val connectionTracker = remember { CameraConnectionTracker(DISCONNECT_TIMEOUT_MS) }
+    var connectionState by remember { mutableStateOf(CameraConnectionState.RECONNECTING) }
+    val lastPublishedState = remember { AtomicReference(CameraConnectionState.RECONNECTING) }
     var statsText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
 
@@ -226,10 +239,17 @@ fun CameraScreen(
         }
     }
 
-    fun updateStateText(newText: String) {
-        if (runtime.lastStateText != newText) {
-            runtime.lastStateText = newText
-            mainExecutor.execute { stateText = newText }
+    val heartbeatClient = remember(httpClient) {
+        httpClient.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun publishConnectionState(next: CameraConnectionState) {
+        if (lastPublishedState.getAndSet(next) != next) {
+            mainExecutor.execute { connectionState = connectionTracker.currentState() }
         }
     }
 
@@ -265,6 +285,52 @@ fun CameraScreen(
 
     LaunchedEffect(hasCameraPermission) {
         if (!hasCameraPermission) onRequestCameraPermission()
+    }
+
+    LaunchedEffect(showSetup, serverUrl, allowInsecureTls) {
+        if (showSetup) return@LaunchedEffect
+        var useStatusFallback = false
+        while (isActive) {
+            val ok = withContext(Dispatchers.IO) {
+                fun ping(path: String): Int? = try {
+                    val req = Request.Builder().url("$serverUrl$path").get().build()
+                    heartbeatClient.newCall(req).execute().use { res -> res.code }
+                } catch (_: Exception) {
+                    null
+                }
+
+                val primaryPath = if (useStatusFallback) "/api/status" else "/api/health"
+                var code = ping(primaryPath)
+                if (!useStatusFallback && code == 404) {
+                    useStatusFallback = true
+                    code = ping("/api/status")
+                }
+                code != null && code in 200..299
+            }
+
+            val nowMs = SystemClock.elapsedRealtime()
+            val nextState = if (ok) {
+                connectionTracker.onHeartbeatSuccess(nowMs)
+            } else {
+                connectionTracker.onHeartbeatFailure(nowMs)
+            }
+            publishConnectionState(nextState)
+
+            when (nextState) {
+                CameraConnectionState.CONNECTED -> delay(HEARTBEAT_CONNECTED_INTERVAL_MS)
+                CameraConnectionState.DISCONNECTED -> delay(HEARTBEAT_RECOVERY_INTERVAL_MS)
+                CameraConnectionState.RECONNECTING -> {
+                    val remaining = connectionTracker.remainingUntilDisconnectMs(SystemClock.elapsedRealtime())
+                    if (remaining != null && remaining in 1 until HEARTBEAT_RECOVERY_INTERVAL_MS) {
+                        delay(remaining)
+                        publishConnectionState(connectionTracker.evaluate(SystemClock.elapsedRealtime()))
+                        delay(HEARTBEAT_RECOVERY_INTERVAL_MS - remaining)
+                    } else {
+                        delay(HEARTBEAT_RECOVERY_INTERVAL_MS)
+                    }
+                }
+            }
+        }
     }
 
     LaunchedEffect(selectedDeviceId, currentRes, hasCameraPermission) {
@@ -347,9 +413,9 @@ fun CameraScreen(
                                     val nowMs = SystemClock.elapsedRealtime()
                                     val rtt = nowMs - sendStart
                                     if (res.isSuccessful) {
-                                        updateStateText("conectada · cam $camIdSnapshot")
+                                        publishConnectionState(connectionTracker.onUploadSuccess(nowMs))
                                     } else {
-                                        updateStateText("HTTP ${res.code} · reconectando")
+                                        publishConnectionState(connectionTracker.onUploadFailure(nowMs, isHttpError = true))
                                     }
                                     var statsSnapshot: String? = null
                                     synchronized(runtime.statsLock) {
@@ -408,7 +474,12 @@ fun CameraScreen(
                                 }
                             } catch (_: Exception) {
                                 synchronized(runtime.statsLock) { runtime.httpErrorsWindow += 1 }
-                                updateStateText("reconectando...")
+                                publishConnectionState(
+                                    connectionTracker.onUploadFailure(
+                                        SystemClock.elapsedRealtime(),
+                                        isHttpError = false
+                                    )
+                                )
                             } finally {
                                 inFlight.decrementAndGet()
                             }
@@ -484,14 +555,10 @@ fun CameraScreen(
                 colors = ButtonDefaults.outlinedButtonColors(containerColor = MaturControlBg, contentColor = MaturText),
                 border = BorderStroke(1.dp, MaturBorder)
             ) { Text("Voltar", color = MaturText, fontSize = 12.sp) }
-            Surface(color = MaturPillBg, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaturBorder)) {
-                Text(
-                    stateText,
-                    color = if (stateText.startsWith("conectada")) MaturGreen else MaturText,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                )
-            }
+            CameraStatusPill(
+                camId = cfg.camId,
+                connectionState = connectionState
+            )
         }
 
         // Controles inferiores (equivalente à barra .bottom do camera.html)
@@ -797,8 +864,9 @@ fun CameraScreen(
                                     runtime.streaming = true
                                     cfg = cfg.copy(camId = clean)
                                     onSaveConfig(cfg)
-                                    runtime.lastStateText = "conectando..."
-                                    stateText = "conectando..."
+                                    publishConnectionState(
+                                        connectionTracker.resetForStreaming(SystemClock.elapsedRealtime())
+                                    )
                                     showSetup = false
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaturGreen, contentColor = MaturOnPrimary)
@@ -853,6 +921,65 @@ fun CameraScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CameraStatusPill(
+    camId: String,
+    connectionState: CameraConnectionState,
+    modifier: Modifier = Modifier
+) {
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val iconTint = if (isLightTheme) Color.Black else Color.White
+    val dotColor = when (connectionState) {
+        CameraConnectionState.CONNECTED -> MaturStatusConnected
+        CameraConnectionState.RECONNECTING -> MaturStatusWarning
+        CameraConnectionState.DISCONNECTED -> MaturStatusDisconnected
+    }
+    val statusLabel = when (connectionState) {
+        CameraConnectionState.CONNECTED -> "conectada"
+        CameraConnectionState.RECONNECTING -> "reconectando"
+        CameraConnectionState.DISCONNECTED -> "desconectada"
+    }
+    val iconRes = CamIcons.forCameraIdOrNull(camId)
+
+    Surface(
+        color = MaturPillBg,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaturBorder),
+        modifier = modifier.height(40.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .background(dotColor, CircleShape)
+            )
+            if (iconRes != null) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = "Câmera $camId $statusLabel",
+                    tint = iconTint,
+                    modifier = Modifier.size(26.dp)
+                )
+            } else {
+                Text(
+                    text = camId,
+                    color = iconTint,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 96.dp)
+                )
             }
         }
     }
